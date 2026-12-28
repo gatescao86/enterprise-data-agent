@@ -1,0 +1,255 @@
+domain: sec_financial_statements
+description: >
+  Full XBRL financial statements from SEC filings (10-K, 10-Q, 8-K, 20-F;
+  2006 to 2026-09): every reported line item such as net income, total
+  assets, cash flow, EPS and share counts, with statement, period and
+  units; the text of 10-K and 10-Q items (Business, Risk Factors, MD&A);
+  executive compensation from proxy statements (2024 to 2026);
+  shareholder vote results from 8-K Item 5.07 (2023 to 2026); company
+  fiscal calendars; and the US-GAAP XBRL taxonomy.
+synonyms: [financial statements, income statement, balance sheet, cash flow, net income, earnings, profit, EPS, earnings per share, total assets, liabilities, equity, operating income, XBRL, us-gaap, 10-K, 10-Q, risk factors, MD&A, business description, executive compensation, CEO pay, proxy statement, DEF 14A, shareholder votes, say on pay, fiscal calendar]
+
+# Conventions:
+# - cik is TEXT zero-padded to 10 digits ('0000320193' = Apple), as in the
+#   sec domain (whose SEC_CIK_INDEX has company names). adsh is the filing.
+# - Line items are identified by XBRL tag ('NetIncomeLoss', 'Assets',
+#   'RevenueFromContractWithCustomerExcludingAssessedAmount',
+#   'EarningsPerShareDiluted', 'StockholdersEquity',
+#   'NetCashProvidedByUsedInOperatingActivities', 'OperatingIncomeLoss').
+#   Companies choose different tags for the same concept (revenue especially),
+#   so check XBRL_TAXONOMY_INDEX or try alternatives. For revenue the sec
+#   domain's revenue table is cleaner.
+# - value is TEXT: use TRY_TO_DOUBLE. Monetary values are in whole units of
+#   unit (usually 'USD').
+# - covered_qtrs: 4 = a fiscal year, 1 = a quarter, 2 or 3 = year to date,
+#   0 = a point in time (balance sheet). Filter it, or annual and quarterly
+#   values mix.
+# - A filing repeats the same fact several times (on several statements and
+#   in notes) and reports prior periods as comparatives. For one value per
+#   period, group by period_end_date and take MAX, or keep the latest filing.
+# - The newest filings can be partially loaded: Apple's FY2026 10-K (filed
+#   2026-11-03) carries only the FY2025 and FY2024 comparatives. Check
+#   period_end_date rather than assuming the latest filing has the latest year.
+# - Fourth quarters are usually missing at covered_qtrs = 1, because the 10-K
+#   reports the full year: Q4 = the annual value minus the 9-month
+#   (covered_qtrs = 3) value.
+# - Values are as reported, not restated: per-share figures before a stock
+#   split stay unadjusted (Apple's FY2019 diluted EPS shows 11.89, before the
+#   2020 4-for-1 split).
+# - Rankings across companies need a sanity check: subsidiaries file their
+#   own 10-Ks (Brighthouse Life Insurance next to its parent), and some
+#   facts carry scaling errors (Brighthouse shows $53.1B net income for 2025).
+
+entities:
+  - name: financial_fact
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_CORPORATE_REPORT_ATTRIBUTES
+    primary_key: null # facts repeat across statements; variable is a hash of the fact
+    description: >
+      623.7M facts from 10-K, 10-Q, 8-K, 20-F, DEF 14A and amendments, 2006 to
+      2026-09 (Apple: 17 10-Ks and 52 10-Qs). Columns: cik, adsh, form_type
+      ('10-K', '10-Q', '8-K', '10-K_A' with underscore), tag, tag_version,
+      measure_description (the company's label), unit, value (TEXT),
+      statement ('Income Statement', 'Balance Sheet', 'Cash Flow',
+      'Stockholder Equity', 'Comprehensive Income', 'Cover Page' or null for
+      notes), period_start_date, period_end_date and covered_qtrs. ALWAYS
+      filter on cik or tag plus a date range.
+  - name: report
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_REPORT_INDEX
+    primary_key: adsh
+    description: >
+      607,527 10-K (46,737), 10-Q (142,519) and 8-K (418,271) filings since
+      2019 with cik, company_name, filed_date, fiscal_year (TEXT) and
+      fiscal_period ('FY', 'Q1'-'Q3').
+  - name: report_fact
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_REPORT_ATTRIBUTES
+    primary_key: null
+    description: >
+      336.6M facts for the filings in report (2019 onward), same columns as
+      financial_fact (unit column is unit_of_measure). financial_fact covers
+      longer history and more forms; prefer it.
+  - name: report_text
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_REPORT_TEXT_ATTRIBUTES
+    primary_key: [sec_document_id, variable]
+    description: >
+      1.95M full texts of filings and exhibits since 2019 (variable such as
+      '10-K_Filing_Text', '8-K_EX-99_Filing_Text' for earnings press releases,
+      '10-Q_EX-31_Filing_Text'). Very long values; filter on cik and select
+      LEFT(value, n).
+  - name: report_item
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_CORPORATE_REPORT_ITEM_ATTRIBUTES
+    primary_key: null # [adsh, item_number] can repeat
+    description: >
+      1.3M filing sections: item_number ('PART I, Item 1A') and item_title
+      ('Risk Factors', 'Business', "Management's Discussion and Analysis ...")
+      with plaintext_content, html_content and json_content. Forms 8-K, 10-Q,
+      10-K, 20-F. Filter on cik and form_type, and select LEFT(plaintext_content, n).
+  - name: filing_text
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_CORPORATE_REPORT_TEXT_ATTRIBUTES
+    primary_key: [sec_document_id, variable]
+    description: 37.5M text documents keyed by adsh. Slow without a selective filter (an adsh lookup timed out); prefer report_item or report_text.
+  - name: executive_compensation
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_14A_ATTRIBUTES
+    primary_key: variable
+    description: >
+      600,776 Summary Compensation Table values from proxy statements filed
+      2024-01 to 2026-09 (7,531 companies). entity_name is the executive, tag
+      the column (TOTAL, SALARY, BONUS, STOCK_AWARDS, OPTION_AWARDS,
+      NON_EQUITY_INCENTIVE, CHANGE_IN_PENSION, ALL_OTHER_COMPENSATION),
+      value TEXT in USD, fiscal_year the year the pay is for. Each proxy
+      repeats the prior two years, so keep the latest filed_date per
+      executive and fiscal_year. metadata:position holds the title.
+  - name: shareholder_vote
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_8K_ATTRIBUTES
+    primary_key: variable
+    description: >
+      537,763 vote counts from 8-K Item 5.07 (results of shareholder
+      meetings), 2023-01 to 2026-09. category: director_election,
+      executive_compensation (say on pay), shareholder_proposal, equity_plan,
+      auditor ratification and others; subject is the proposal text;
+      entity_name the director or 'AGGREGATE'; tag the count type
+      (VOTES_FOR, VOTES_AGAINST, VOTES_ABSTAIN, BROKER_NON_VOTES); metadata has meeting_date and
+      proposal_result ('Approved').
+  - name: fiscal_calendar
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_FISCAL_CALENDARS
+    primary_key: [cik, fiscal_year, fiscal_period]
+    description: Fiscal quarters for 17,122 companies with start and end dates (Apple's FY2026 Q4 = 2026-06-28 to 2026-09-26).
+  - name: xbrl_tag
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.XBRL_TAXONOMY_INDEX
+    primary_key: [tag, tag_version]
+    description: 299,070 tag definitions across taxonomy versions ('us-gaap/2026') with label, description, period_type (Instant or Duration) and balance (Debit or Credit).
+
+relationships:
+  - from: financial_fact.adsh
+    to: report.adsh
+    type: many_to_one
+  - from: report_fact.adsh
+    to: report.adsh
+    type: many_to_one
+  - from: report_text.adsh
+    to: report.adsh
+    type: many_to_one
+  - from: report_item.adsh
+    to: report.adsh
+    type: many_to_one
+  - from: financial_fact.tag
+    to: xbrl_tag.tag
+    type: many_to_many
+  - from: fiscal_calendar.cik
+    to: report.cik
+    type: many_to_many
+
+dimensions:
+  - name: tag
+    entity: financial_fact
+    column: tag
+    description: XBRL concept; see the conventions comment for common tags.
+  - name: statement
+    entity: financial_fact
+    column: statement
+    values:
+      Income Statement: Revenue, expenses, net income, EPS.
+      Balance Sheet: Assets, liabilities, equity (covered_qtrs 0).
+      Cash Flow: Operating, investing and financing cash flows.
+      Stockholder Equity: Statement of changes in equity.
+      Comprehensive Income: Other comprehensive income.
+      Cover Page: Shares outstanding, public float.
+  - name: form_type
+    entity: financial_fact
+    column: form_type
+    description: "'10-K', '10-Q', '8-K', '20-F', 'DEF_14A', with amendments as '10-K_A'."
+  - name: covered_qtrs
+    entity: financial_fact
+    column: covered_qtrs
+    values:
+      "0": Point in time (balance sheet).
+      "1": One quarter.
+      "4": One fiscal year.
+  - name: period_end_date
+    entity: financial_fact
+    column: period_end_date
+    type: date
+  - name: item_title
+    entity: report_item
+    column: item_title
+  - name: compensation_component
+    entity: executive_compensation
+    column: tag
+  - name: compensation_year
+    entity: executive_compensation
+    column: fiscal_year
+  - name: vote_category
+    entity: shareholder_vote
+    column: category
+
+metrics:
+  - name: fact_value
+    entity: financial_fact
+    expression: MAX(TRY_TO_DOUBLE(value))
+    unit: USD (see unit)
+    additivity: Not additive; one value per company, tag and period. Sum across companies only for the same covered_qtrs and period.
+    description: Reported value of a line item, deduplicated across repeats.
+  - name: total_compensation
+    entity: executive_compensation
+    expression: MAX(TRY_TO_DOUBLE(value))
+    filters: ["tag = 'TOTAL'"]
+    unit: USD
+    additivity: One value per executive and fiscal_year.
+    description: Total compensation from the Summary Compensation Table.
+
+verified_queries:
+  - question: What was Apple's annual net income, total assets and diluted EPS for each fiscal year since 2019?
+    sql: |
+      SELECT period_end_date,
+             MAX(IFF(tag = 'NetIncomeLoss' AND covered_qtrs = 4, TRY_TO_DOUBLE(value), NULL)) AS net_income,
+             MAX(IFF(tag = 'EarningsPerShareDiluted' AND covered_qtrs = 4, TRY_TO_DOUBLE(value), NULL)) AS diluted_eps,
+             MAX(IFF(tag = 'Assets' AND covered_qtrs = 0, TRY_TO_DOUBLE(value), NULL)) AS total_assets
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_CORPORATE_REPORT_ATTRIBUTES
+      WHERE cik = '0000320193' AND form_type = '10-K'
+        AND tag IN ('NetIncomeLoss', 'EarningsPerShareDiluted', 'Assets')
+        AND period_end_date >= '2019-01-01'
+      GROUP BY period_end_date
+      HAVING net_income IS NOT NULL
+      ORDER BY period_end_date
+  - question: What was Apple's quarterly net income over the last two years?
+    sql: |
+      SELECT period_start_date, period_end_date, MAX(TRY_TO_DOUBLE(value)) AS net_income
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_CORPORATE_REPORT_ATTRIBUTES
+      WHERE cik = '0000320193' AND tag = 'NetIncomeLoss' AND covered_qtrs = 1
+        AND period_end_date >= '2024-07-01'
+      GROUP BY period_start_date, period_end_date
+      ORDER BY period_end_date
+  - question: Which companies reported the highest annual net income for fiscal years ending in 2025?
+    sql: |
+      SELECT f.cik, MAX(r.company_name) AS company, f.period_end_date, MAX(TRY_TO_DOUBLE(f.value)) AS net_income
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_CORPORATE_REPORT_ATTRIBUTES f
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_REPORT_INDEX r ON r.adsh = f.adsh
+      WHERE f.tag = 'NetIncomeLoss' AND f.covered_qtrs = 4 AND f.form_type = '10-K' AND f.unit = 'USD'
+        AND f.period_end_date BETWEEN '2025-01-01' AND '2025-12-31'
+      GROUP BY f.cik, f.period_end_date
+      ORDER BY net_income DESC
+      LIMIT 10
+  - question: Show the start of the Risk Factors section of Apple's most recent 10-K.
+    sql: |
+      SELECT filed_date, fiscal_year, item_title, LEFT(plaintext_content, 1500) AS excerpt
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_CORPORATE_REPORT_ITEM_ATTRIBUTES
+      WHERE cik = '0000320193' AND form_type = '10-K' AND item_title = 'Risk Factors'
+      ORDER BY filed_date DESC
+      LIMIT 1
+  - question: Who were the highest-paid CEOs for fiscal year 2025?
+    sql: |
+      SELECT company_name, entity_name AS executive, metadata:position::STRING AS position,
+             MAX(TRY_TO_DOUBLE(value)) AS total_compensation
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_14A_ATTRIBUTES
+      WHERE tag = 'TOTAL' AND fiscal_year = 2025
+        AND metadata:position::STRING ILIKE '%chief executive%'
+      GROUP BY company_name, entity_name, position
+      ORDER BY total_compensation DESC
+      LIMIT 10
+  - question: How did Apple shareholders vote on proposals at the 2025 annual meeting?
+    sql: |
+      SELECT category, LEFT(subject, 80) AS proposal, tag AS vote, TRY_TO_DOUBLE(value) AS shares,
+             metadata:proposal_result::STRING AS result
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_8K_ATTRIBUTES
+      WHERE cik = '0000320193' AND entity_name = 'AGGREGATE'
+        AND metadata:meeting_date::STRING LIKE '2025%'
+      ORDER BY proposal, vote

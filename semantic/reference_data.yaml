@@ -1,0 +1,162 @@
+domain: reference_data
+description: >
+  Lookup tables: calendars (days, weeks, months, quarters, years and the
+  retail 4-5-4 calendar, 2010 to 2030), public and market holidays for 246
+  countries (1970 to 2032), NAICS industry codes (2007, 2012, 2017 and
+  2022 editions), mobile device models by IMEI TAC, and the catalog of
+  every table, column and variable in this database with sources and date
+  ranges.
+synonyms: [calendar, holidays, public holidays, bank holidays, market holidays, trading days, business days, retail calendar, 4-5-4, fiscal weeks, NAICS, industry codes, industry classification, IMEI, TAC, phone models, data catalog, data dictionary, what data is available, variable catalog, data sources]
+
+entities:
+  - name: calendar
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.CALENDAR_INDEX
+    primary_key: [calendar_id, period_start_date]
+    description: >
+      9,548 periods across calendars: Day, Week - Monday Start, Month,
+      Quarter, Year, and the NRF retail 4-5-4 Month / Quarter / Year (with
+      restated versions for 53-week years). annual_period is the year and
+      ordinal_position_in_annual_period the period number within it.
+  - name: holiday
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.PUBLIC_HOLIDAY_CALENDAR
+    primary_key: null # one row per country, subdivision, date and holiday
+    description: >
+      229,028 holidays: geo_id ('country/USA'), iso_alpha2 ('US'), date,
+      holiday_name, subdivision (state or province code; null for national
+      holidays) and is_financial (TRUE when financial markets close, e.g. Good
+      Friday in the US but not Veterans Day). Observed dates are separate rows
+      ('Independence Day (observed)').
+  - name: naics
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NAICS_CODE_INDEX
+    primary_key: [naics_code, naics_classification_year]
+    description: >
+      8,858 NAICS codes across four editions. naics_code is TEXT, 2 to 6
+      digits; sector holds the code's TITLE (despite the name; e.g.
+      'Aircraft Manufacturing') and may have a trailing space, so TRIM it;
+      naics_hierarchy is the level (Sector, Subsector, Industry Group, NAICS
+      Industry, National Industry). Filter one naics_classification_year (2022
+      is current).
+  - name: device
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IMEI_TAC_DEVICE
+    primary_key: tac
+    description: 22,524 Type Allocation Codes (the first 8 digits of an IMEI) with brand, model, GSMArena links and alternative model names.
+  - name: table_catalog
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.PUBLIC_DATA_CATALOG
+    primary_key: table_name
+    description: >
+      375 tables in this database with description, short description,
+      data sources, license, related tables and last update. table_name is
+      LOWER case ('fbi_crime_timeseries'). Tables ending '_pit' are
+      point-in-time history copies.
+  - name: column_dictionary
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.PUBLIC_DATA_DICTIONARY
+    primary_key: [table_name, column_name]
+    description: 4,671 column descriptions (table_name lower case, column_name upper case).
+  - name: variable_catalog
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.PUBLIC_DATA_VARIABLE_CATALOG
+    primary_key: [table_name, variable]
+    description: >
+      12.8M variables of the attributes tables (9.6M of them WTO) with name,
+      unit, frequency, seasonal adjustment, min and max date, geography levels
+      and release timestamps. Use it to find which table holds a statistic
+      and how recent it is. Filter on table_name or search variable_name
+      with ILIKE plus a table filter; unfiltered ILIKE scans are slow.
+
+relationships:
+  - from: column_dictionary.table_name
+    to: table_catalog.table_name
+    type: many_to_one
+  - from: variable_catalog.table_name
+    to: table_catalog.table_name
+    type: many_to_one
+
+dimensions:
+  - name: calendar_name
+    entity: calendar
+    column: calendar_name
+    values:
+      Day: One row per day.
+      Week - Monday Start: ISO-style weeks starting Monday.
+      Month: Calendar months.
+      Quarter: Calendar quarters.
+      Year: Calendar years.
+      Retail 4-5-4 Month: NRF retail months (4, 5 and 4 weeks per quarter).
+      Retail 4-5-4 Quarter: NRF retail quarters.
+      Retail 4-5-4 Year: NRF retail years (starting around February 1).
+  - name: country
+    entity: holiday
+    column: iso_alpha2
+    description: Two-letter country code ('US', 'GB', 'JP').
+  - name: is_financial
+    entity: holiday
+    column: is_financial
+  - name: holiday_date
+    entity: holiday
+    column: date
+    type: date
+  - name: naics_level
+    entity: naics
+    column: naics_hierarchy
+  - name: naics_edition
+    entity: naics
+    column: naics_classification_year
+  - name: table_type
+    entity: table_catalog
+    column: table_type
+    description: "'index', 'attributes', 'timeseries', 'relationships', 'other' (PIT history)."
+
+metrics:
+  - name: holiday_count
+    entity: holiday
+    expression: COUNT(*)
+    unit: holidays
+    additivity: Additive.
+    description: Number of holiday rows.
+  - name: business_days
+    entity: calendar
+    expression: COUNT(*)
+    filters: ["calendar_id = 'day'", "DAYOFWEEKISO(period_start_date) <= 5"]
+    unit: days
+    additivity: Additive; subtract holidays (is_financial) for trading days.
+    description: Weekdays in a range.
+
+verified_queries:
+  - question: When are the US market holidays in 2027?
+    sql: |
+      SELECT date, holiday_name
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.PUBLIC_HOLIDAY_CALENDAR
+      WHERE iso_alpha2 = 'US' AND subdivision IS NULL AND is_financial
+        AND date BETWEEN '2027-01-01' AND '2027-12-31'
+      ORDER BY date
+  - question: How many US trading days are there in each month of 2027?
+    sql: |
+      SELECT DATE_TRUNC('month', c.period_start_date) AS month, COUNT(*) AS trading_days
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.CALENDAR_INDEX c
+      WHERE c.calendar_name = 'Day'
+        AND c.period_start_date BETWEEN '2027-01-01' AND '2027-12-31'
+        AND DAYOFWEEKISO(c.period_start_date) <= 5
+        AND NOT EXISTS (
+          SELECT 1 FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.PUBLIC_HOLIDAY_CALENDAR h
+          WHERE h.iso_alpha2 = 'US' AND h.subdivision IS NULL AND h.is_financial
+            AND h.date = c.period_start_date)
+      GROUP BY month
+      ORDER BY month
+  - question: What are the dates of the 2026 retail 4-5-4 quarters?
+    sql: |
+      SELECT ordinal_position_in_annual_period AS quarter, period_start_date, period_end_date
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.CALENDAR_INDEX
+      WHERE calendar_name = 'Retail 4-5-4 Quarter' AND annual_period = 2026
+      ORDER BY quarter
+  - question: List the 2022 NAICS sectors.
+    sql: |
+      SELECT naics_code, TRIM(sector) AS title
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NAICS_CODE_INDEX
+      WHERE naics_classification_year = 2022 AND naics_hierarchy = 'Sector'
+      ORDER BY naics_code
+  - question: Which tables in the database have data about crime?
+    sql: |
+      SELECT table_name, table_type, short_description
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.PUBLIC_DATA_CATALOG
+      WHERE (description ILIKE '%crime%' OR table_name ILIKE '%crime%')
+        AND table_name NOT ILIKE '%_pit'
+      ORDER BY table_name

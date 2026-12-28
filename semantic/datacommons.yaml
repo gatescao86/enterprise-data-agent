@@ -1,0 +1,175 @@
+domain: datacommons
+description: >
+  A Google Data Commons extract of 416 statistics, mostly for US places down
+  to county, city, ZIP and census tract: CDC PLACES health measures
+  (diabetes, obesity, smoking, blood pressure, mental health; 2014 to
+  2023), Census population, income, poverty, education and health
+  insurance, DEA retail opioid and drug distribution (2006 to 2017),
+  weather and air quality, FBI crime counts, and population, births and
+  deaths from national statistics offices of other countries.
+synonyms: [Data Commons, local health, county health, CDC PLACES, diabetes rate, obesity rate, smoking rate, high blood pressure, health outcomes, uninsured, health insurance coverage, median household income, poverty, educational attainment, opioids, fentanyl distribution, DEA ARCOS, drug distribution, census tract, ZIP code statistics, air quality index, drought index]
+
+# Conventions:
+# - One timeseries table: geo_id, variable, date, value. 580M rows: ALWAYS
+#   filter on variable, and on a geo_id pattern or list.
+# - geo_id levels: 'country/USA'; states 'geoId/13' (2 digits); counties
+#   'geoId/13121' (5); cities and places 'geoId/1304000' (7); census tracts
+#   'geoId/13121001100' (11); ZIPs 'zip/30303'. Pick a level with
+#   LENGTH(geo_id) or a LIKE pattern such as 'geoId/13___' (Georgia
+#   counties). Names come from GEOGRAPHY_INDEX.
+# - Annual values are dated January 1 of the year ('2023-01-01').
+# - Variables ending in a source domain ('_cdc.gov', '_census.gov') are the
+#   same concept from a specific source; several sources can cover the same
+#   concept and place, so pick one.
+# - CDC PLACES "Percent_" variables are stored as FRACTIONS (0.189 = 18.9%
+#   of adults), modeled estimates of crude prevalence. Check the scale of
+#   other Percent_ variables before formatting.
+# - DEA drug variables are named by drug in variable ('..._Fentanyl') but
+#   some variable_names show only the DEA code ('Drug/dea/9801'), so search
+#   variable, not just variable_name.
+
+entities:
+  - name: statistic
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.DATACOMMONS_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      579.6M values. Biggest series: Mean_Visibility (weather stations mapped
+      to places), CDC PLACES measures (95,716 tracts, 32,977 ZIPs, 30,533
+      places, 3,153 counties, 51 states), Census ACS counts, and DEA retail
+      drug distribution by county (3,219) and state, quarterly 2006 to 2017-Q4.
+  - name: statistic_variable
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.DATACOMMONS_ATTRIBUTES
+    primary_key: variable
+    description: >
+      416 variables with variable_name, variable_group, category, unit and
+      source_domain (dea.gov 78, census.gov 76, cdc.gov 32, foreign
+      statistics offices, fbi.gov, dol.gov, noaa.gov). Search variable_name
+      with ILIKE to find the right code.
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: Place names and levels for geo_ids.
+
+relationships:
+  - from: statistic.variable
+    to: statistic_variable.variable
+    type: many_to_one
+  - from: statistic.geo_id
+    to: geography.geo_id
+    type: many_to_one
+
+dimensions:
+  - name: variable
+    entity: statistic
+    column: variable
+    description: Main variables by topic.
+    values:
+      Percent_Person_WithDiabetes_cdc.gov: Adults with diagnosed diabetes (fraction, CDC PLACES).
+      Percent_Person_Obesity_cdc.gov: Adults with obesity (fraction).
+      Percent_Person_Smoking_cdc.gov: Adults who smoke (fraction).
+      Percent_Person_WithHighBloodPressure_cdc.gov: Adults with high blood pressure (fraction).
+      Percent_Person_WithMentalHealthNotGood_cdc.gov: Adults with 14+ poor mental health days a month (fraction).
+      Percent_Person_BingeDrinking_cdc.gov: Adults who binge drink (fraction).
+      Percent_Person_WithCoronaryHeartDisease: Adults with coronary heart disease (fraction).
+      Percent_Person_SleepLessThan7Hours: Adults sleeping under 7 hours (fraction).
+      Count_Person_census.gov: Population (Census).
+      Median_Income_Household: Median household income (USD).
+      Count_Person_BelowPovertyLevelInThePast12Months_census.gov: People below the poverty line.
+      Count_Person_NoHealthInsurance: People without health insurance.
+      Count_Person_WithHealthInsurance: People with health insurance.
+      Count_Person_EducationalAttainmentBachelorsDegree: Adults whose highest degree is a bachelor's.
+      Median_Age_Person_census.gov: Median age.
+      Median_GrossRent_HousingUnit_WithCashRent_OccupiedHousingUnit_RenterOccupied: Median gross rent (USD).
+      RetailDrugDistribution_DrugDistribution_Fentanyl: Fentanyl distributed to retail (grams, DEA ARCOS).
+      RetailDrugDistribution_DrugDistribution_Oxycodone: Oxycodone distributed to retail (grams).
+      AirQualityIndex_AirPollutant: Air quality index.
+      PalmerDroughtSeverityIndex_Atmosphere: Palmer drought severity index (negative = drought).
+      Count_CriminalActivities_ViolentCrime: Violent crimes (FBI).
+  - name: date
+    entity: statistic
+    column: date
+    type: date
+  - name: geo_id
+    entity: statistic
+    column: geo_id
+    description: Place; see the conventions comment for levels and patterns.
+  - name: source_domain
+    entity: statistic_variable
+    column: source_domain
+  - name: category
+    entity: statistic_variable
+    column: category
+  - name: place_name
+    entity: geography
+    column: geo_name
+
+metrics:
+  - name: value
+    entity: statistic
+    expression: SUM(value)
+    unit: see the variable's unit
+    additivity: >
+      Counts and grams add across places of one level (counties within a
+      state) for one date. Percents, medians and indexes never add; take them
+      at the level asked or weight by population.
+    description: The statistic's value.
+
+verified_queries:
+  - question: Which Georgia counties had the highest adult diabetes rates in 2023?
+    sql: |
+      SELECT g.geo_name AS county, t.value AS share_adults_with_diabetes
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.DATACOMMONS_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'Percent_Person_WithDiabetes_cdc.gov'
+        AND t.geo_id LIKE 'geoId/13___' AND t.date = '2023-01-01'
+      ORDER BY share_adults_with_diabetes DESC
+      LIMIT 10
+  - question: How do obesity and smoking rates compare across states in the latest year?
+    sql: |
+      SELECT g.geo_name AS state,
+             MAX(IFF(t.variable = 'Percent_Person_Obesity_cdc.gov', t.value, NULL)) AS obesity_share,
+             MAX(IFF(t.variable = 'Percent_Person_Smoking_cdc.gov', t.value, NULL)) AS smoking_share
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.DATACOMMONS_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable IN ('Percent_Person_Obesity_cdc.gov', 'Percent_Person_Smoking_cdc.gov')
+        AND LENGTH(t.geo_id) = 8 AND t.geo_id LIKE 'geoId/%'
+        AND t.date = (SELECT MAX(date) FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.DATACOMMONS_TIMESERIES
+                      WHERE variable = 'Percent_Person_Obesity_cdc.gov' AND geo_id = 'geoId/13')
+      GROUP BY g.geo_name
+      ORDER BY obesity_share DESC
+  - question: How much fentanyl was distributed to retail in each state in 2016?
+    sql: |
+      SELECT g.geo_name AS state, SUM(t.value) AS fentanyl_grams
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.DATACOMMONS_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'RetailDrugDistribution_DrugDistribution_Fentanyl'
+        AND LENGTH(t.geo_id) = 8 AND t.geo_id LIKE 'geoId/%'
+        AND YEAR(t.date) = 2016
+      GROUP BY g.geo_name
+      ORDER BY fentanyl_grams DESC
+      LIMIT 10
+  - question: What share of people lack health insurance in each Georgia county, latest year?
+    sql: |
+      WITH v AS (
+        SELECT geo_id, date,
+               MAX(IFF(variable = 'Count_Person_NoHealthInsurance', value, NULL)) AS uninsured,
+               MAX(IFF(variable = 'Count_Person_census.gov', value, NULL)) AS population
+        FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.DATACOMMONS_TIMESERIES
+        WHERE variable IN ('Count_Person_NoHealthInsurance', 'Count_Person_census.gov')
+          AND geo_id LIKE 'geoId/13___'
+        GROUP BY geo_id, date
+        HAVING uninsured IS NOT NULL AND population IS NOT NULL
+      )
+      SELECT g.geo_name AS county, v.date, v.uninsured / v.population AS uninsured_share
+      FROM v
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = v.geo_id
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY v.geo_id ORDER BY v.date DESC) = 1
+      ORDER BY uninsured_share DESC
+      LIMIT 10
+  - question: Which variables describe opioid distribution?
+    sql: |
+      SELECT variable, variable_name, unit
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.DATACOMMONS_ATTRIBUTES
+      WHERE source_domain = 'dea.gov'
+        AND variable ILIKE ANY ('%fentanyl%', '%oxycodone%', '%hydrocodone%', '%morphine%', '%methadone%')
+      ORDER BY variable

@@ -1,0 +1,511 @@
+domain: financial_institutions
+description: >
+  FDIC-insured banks: identity and charter, quarterly call-report financials
+  (assets, deposits, loans, income, ROA, capital ratios; 1984 to 2026-06),
+  holding-company ownership, mergers and failures (1936 to 2026), branch
+  offices (171k, open and closed, with addresses), plus CFPB
+  consumer complaints against financial companies (2011 to 2026).
+synonyms: [banks, bank financials, call reports, bank performance, peer banks, bank holding companies, bank mergers, bank failures, bank branches, branch closures, branch openings, CFPB complaints, consumer complaints]
+
+entities:
+  - name: institution
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_ENTITIES
+    primary_key: id_rssd
+    description: >
+      One row per bank, past or present (9,483; 4,176 with is_active = TRUE).
+      id_rssd (NUMBER) is the Federal Reserve ID and is unique, e.g. 852218 =
+      JPMorgan Chase Bank, National Association. Every row is category
+      'Bank'; holding companies are not here (see institution_hierarchy).
+      fdic_cert is unique among active banks; 33 certs repeat, all on inactive
+      rows, so join on fdic_cert with is_active = TRUE. legal_entity_identifier
+      is filled for 2,155 banks. Location: city, state_abbreviation (postal
+      code) and geo_ids id_state, id_county, id_zip. Names are upper and mixed
+      case, so use ILIKE.
+  - name: institution_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Catalog of 1,954 call-report variables with variable_name and a long
+      definition. Search it (variable_name ILIKE) for a measure not listed
+      under bank_variable below. Its unit column is unreliable (NUMEMP says
+      USD); trust the notes here.
+  - name: institution_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_TIMESERIES
+    primary_key: [id_rssd, variable, date]
+    description: >
+      One row per bank, variable and quarter end (1.62B rows, 8,679 banks,
+      1984-03-31 to 2026-06-30, about 4,180 banks a quarter). Huge: always
+      filter on variable and date (and id_rssd when you can). id_rssd is TEXT
+      here, so join with institution.id_rssd = TRY_TO_NUMBER(id_rssd).
+      Dollar values are in dollars (not thousands). Ratios are fractions
+      (ROA 0.0159 = 1.59%). Income variables come in two forms: year-to-date
+      (NETINC, ROA, NIMY, EEFFR) and the quarter alone (NETINCQ, ROAQ, NIMYQ,
+      EEFFQR); use the Q form to compare quarters, and only Q4 year-to-date
+      for a full year.
+  - name: institution_hierarchy
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_HIERARCHY
+    primary_key: [id_rssd_parent, id_rssd_offspring]
+    description: >
+      Parent and subsidiary pairs (66,348; the pair is unique), names on the
+      row. 59,094 relationships have ended: keep relationship_terminated =
+      FALSE (7,254 rows) for current ownership, and parent_controls_offspring
+      = TRUE for control. The flag is not fully reliable: only 2,523 of the
+      4,176 active banks have an open parent row, and JPMorgan Chase Bank's
+      link to JPMORGAN CHASE & CO. (100%) is marked terminated. If a bank has
+      no open row, fall back to rows with active_parent = TRUE and the highest
+      percent_control_of_offspring, and say so. Most parents (46,550 ids) are
+      holding companies that are not in institution, so read name_parent and
+      category_parent here instead of joining. relationship_level is almost
+      always 'Direct relationship' (65,822); also 'Debt Previously Contracted
+      (DPC) relationship' (514) and a dozen others.
+  - name: institution_event
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_EVENTS
+    primary_key: [id_rssd_successor, id_rssd_predecessor, transaction_date]
+    description: >
+      Structure changes (25,408 rows, 1936 to 2026-09-19), with both names on
+      the row. Most predecessors (20,586) are branches or other entities not
+      in institution, so use name_predecessor and category_predecessor rather
+      than joining. Failures since 2019 by year: 4, 4, 0, 0, 5, 2, 2, 5 (2026 to date).
+      An acquired bank usually shows as category_predecessor 'Branch' (not
+      'Bank') with transformation_type 'Charter Discontinued' and the buyer
+      as id_rssd_successor (a number here). The acquired bank's own Call
+      Report history is not in institution_timeseries, so pro forma growth
+      can't be built: flag merger quarters instead.
+  - name: complaint
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_CFPB_COMPLAINT
+    primary_key: complaint_id
+    description: >
+      One row per CFPB consumer complaint (17.98M, 2011-12-01 to 2026-09-22,
+      8,252 companies). Most are credit reporting complaints against
+      TransUnion, Equifax and Experian, and volume has grown fast (5.44M in
+      2025), so compare shares or rates rather than raw growth. company is
+      free text, e.g. 'JPMORGAN CHASE & CO.', with no key to institution:
+      match with ILIKE. state is the postal code and id_state its geo_id;
+      id_zip and zip_code may be masked. consumer_complaint_narrative is
+      filled on 1.69M complaints (consent given).
+  - name: branch
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_BRANCH_ENTITIES
+    primary_key: id_rssd
+    description: >
+      170,986 bank branch offices from the Federal Reserve structure data
+      (71,782 active, 99,204 closed). id_rssd is the branch's own ID;
+      id_rssd_parent is the bank (institution.id_rssd; every active branch
+      matches) and name_parent its name. start_date is when the branch
+      opened; end_date is the closing date for closed branches (also set on
+      some recent records; use is_active, not end_date, for open branches).
+      Address with city, state_abbreviation, zip_code and geo_ids id_state,
+      id_county, id_zip. category is always 'Branch'. No deposits here: for
+      branch deposits use the deposits domain (FDIC Summary of Deposits).
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: >
+      Place names for the geo_id columns, e.g. 'geoId/21' = Kentucky,
+      'geoId/21111' = Jefferson County, KY. See the geography domain for metro
+      and ZIP lookups.
+
+relationships:
+  - from: institution_timeseries.id_rssd
+    to: institution.id_rssd
+    type: many_to_one
+    cardinality_basis: observed # cast with TRY_TO_NUMBER; 0 unmatched
+  - from: institution_timeseries.variable
+    to: institution_attributes.variable
+    type: many_to_one
+  - from: institution_hierarchy.id_rssd_offspring
+    to: institution.id_rssd
+    type: many_to_one
+  - from: institution_event.id_rssd_successor
+    to: institution.id_rssd
+    type: many_to_one
+  - from: institution.id_county
+    to: geography.geo_id
+    type: many_to_one
+  - from: institution.id_state
+    to: geography.geo_id
+    type: many_to_one
+  - from: complaint.id_state
+    to: geography.geo_id
+    type: many_to_one
+  - from: branch.id_rssd_parent
+    to: institution.id_rssd
+    type: many_to_one
+    cardinality_basis: observed # all 71,782 active branches match
+  - from: branch.id_county
+    to: geography.geo_id
+    type: many_to_one
+  # Branches in the deposits domain join to banks on the FDIC cert (TEXT there):
+  # institution.fdic_cert = TRY_TO_NUMBER(FDIC_BRANCH_LOCATIONS_INDEX.fdic_institution_certificate_number)
+  # AND institution.is_active. Observed: 77,903 of 77,954 branches match.
+
+dimensions:
+  # ---- banks ----
+  - name: bank_name
+    entity: institution
+    column: name
+    description: Legal name, e.g. 'JPMorgan Chase Bank, National Association', 'Stock Yards Bank & Trust Company'. Use ILIKE.
+  - name: is_active
+    entity: institution
+    column: is_active
+    type: boolean
+    description: TRUE for the 4,176 banks operating today. Filter it unless the question is historical.
+  - name: fdic_cert
+    entity: institution
+    column: fdic_cert
+    description: FDIC certificate number (NUMBER), e.g. 628 for JPMorgan Chase Bank. Unique among active banks.
+  - name: bank_state
+    entity: institution
+    column: state_abbreviation
+    description: Postal code of the head office, e.g. 'KY'. id_state holds the geo_id.
+  - name: bank_county
+    entity: institution
+    column: id_county
+    description: County of the head office as a geo_id.
+  - name: charter_type
+    entity: institution
+    column: charter_type
+    description: >
+      Active banks: Commercial Bank 3,642, Savings Bank 346, Savings & Loan
+      Association 128, Cooperative Bank 27, Industrial Bank 23, Non-deposit
+      Trust Company 9.
+  - name: entity_type
+    entity: institution
+    column: entity_type
+    description: >
+      Charter and Fed membership. Active banks: Non-member Bank 2,348, State
+      Member Bank 696, National Bank 654, State Savings Bank 210, Savings &
+      Loan Association 110, Federal Savings Bank 90, Covered Savings
+      Institution 39, Cooperative Bank 16, and a few others.
+  - name: federal_regulator
+    entity: institution
+    column: federal_regulator
+    description: Primary federal regulator. Active banks
+    values:
+      FDIC: State non-member banks (2,610)
+      OCC: National banks and federal savings associations (868)
+      FED: State member banks (694)
+      STATE: State-only (4)
+  - name: specialization_group
+    entity: institution
+    column: specialization_group
+    description: >
+      FDIC peer group by asset mix. Active banks: Commercial Lending
+      Specialization 2,371, Agricultural Specialization 897, All Other Under 1
+      Billion 325, Mortgage Lending Specialization 310, Other Specialized Under
+      1 Billion 150, All Other Over 1 Billion 75, Consumer Lending 33,
+      Credit-card 9, International 4. Useful for peer groups.
+
+  # ---- financials ----
+  - name: bank_variable
+    entity: institution_timeseries
+    column: variable
+    description: >
+      Which measure a row holds. Codes most questions need; search
+      institution_attributes for others (1,954 in all).
+    values:
+      ASSET: Total assets (USD).
+      ASSET5: Average total assets, year to date (USD).
+      DEP: Total deposits (USD).
+      DEPDOM: Deposits in domestic offices (USD).
+      DEPINS: Estimated insured deposits (USD).
+      DEPUNA: Estimated uninsured deposits (USD).
+      LNLSGR: Gross loans and leases (USD).
+      LNLSNET: Net loans and leases, after the loss allowance (USD).
+      LNRE: Real estate loans (USD).
+      LNCI: Commercial and industrial loans (USD).
+      LNCON: Loans to individuals, including credit cards (USD).
+      LNRERES: 1-4 family residential real estate loans (USD).
+      LNRECONS: Construction and land development loans (USD). CRE as the Fed's H.8 defines it = LNRECONS + LNREAG + LNREMULT + LNRENRES.
+      LNREAG: Farmland loans (USD).
+      LNREMULT: Multifamily residential loans (USD).
+      LNRENRES: Nonfarm nonresidential real estate loans (USD).
+      SCUS: US Treasury and agency securities, including agency MBS (USD).
+      CHBAL: Cash and balances due from depository institutions (USD).
+      FREPP: Fed funds purchased and repos (USD). Borrowings as H.8 counts them = FREPP + OTHBRF.
+      OTHBRF: Other borrowed money, including FHLB advances (USD).
+      OTHBFHLB: FHLB advances (USD), part of OTHBRF.
+      EQTOT: Total equity capital (USD).
+      INTINC: Total interest income, year to date (USD).
+      NONII: Total noninterest income, year to date (USD).
+      ELNATR: Provision for credit losses, year to date (USD).
+      NETINC: Net income, year to date (USD). Cumulative within the year.
+      NETINCQ: Net income for the quarter alone (USD).
+      ROA: Return on assets, year to date, annualized (fraction).
+      ROAQ: Return on assets for the quarter, annualized (fraction).
+      ROE: Return on equity, year to date (fraction).
+      ROEQ: Return on equity for the quarter (fraction).
+      NIMY: Net interest margin, year to date (fraction).
+      NIMYQ: Net interest margin for the quarter (fraction).
+      EEFFR: Efficiency ratio, year to date (fraction; lower is better).
+      EEFFQR: Efficiency ratio for the quarter (fraction).
+      NCLNLSR: Noncurrent loans as a share of loans (fraction).
+      RBCT1CER: Common equity tier 1 capital ratio (fraction). Not reported by banks using the community bank leverage ratio since 2020.
+      RBCRWAJ: Total risk-based capital ratio (fraction).
+      NUMEMP: Full-time equivalent employees, stored times 1,000 (226,846,000 means 226,846). Divide by 1000.
+  - name: report_date
+    entity: institution_timeseries
+    column: date
+    type: date
+    description: Quarter end (03-31, 06-30, 09-30, 12-31). The latest is 2026-06-30.
+
+  # ---- ownership and events ----
+  - name: parent_name
+    entity: institution_hierarchy
+    column: name_parent
+    description: Name of the parent, usually a holding company, e.g. 'JPMORGAN CHASE & CO.'.
+  - name: parent_category
+    entity: institution_hierarchy
+    column: category_parent
+    description: >
+      Kind of parent: Bank 19,816, Bank Holding Company 17,799, Branch 17,741
+      (a bank's branch relationships), Other Financial Institution 10,974.
+      category_offspring uses the same values; filter category_offspring =
+      'Bank' for bank subsidiaries.
+  - name: relationship_terminated
+    entity: institution_hierarchy
+    column: relationship_terminated
+    type: boolean
+    description: TRUE when the ownership has ended. Filter FALSE for current owners.
+  - name: transformation_type
+    entity: institution_event
+    column: transformation_type
+    values:
+      Charter Discontinued: Predecessor merged into the successor (22,176), the usual merger or acquisition.
+      Failure: Bank failure (3,108); the successor is the acquirer or receiver.
+      Charter Retained: Both charters continue (72).
+      Sale of Assets: Asset sale (46).
+      Split: Split (6).
+  - name: event_date
+    entity: institution_event
+    column: transaction_date
+    type: date
+
+  # ---- branches ----
+  - name: branch_active
+    entity: branch
+    column: is_active
+  - name: branch_state
+    entity: branch
+    column: state_abbreviation
+    description: Postal code of the branch's state ('KY').
+  - name: branch_county
+    entity: branch
+    column: id_county
+    description: County geo_id ('geoId/21111').
+  - name: branch_opened
+    entity: branch
+    column: start_date
+    type: date
+  # ---- complaints ----
+  - name: complaint_product
+    entity: complaint
+    column: product
+    description: >
+      Product category. Names changed over time, so group related ones:
+      'Credit reporting or other personal consumer reports' (12.4M) and
+      'Credit reporting, credit repair services, or other personal consumer
+      reports' (2.2M) and 'Credit reporting'; 'Debt collection' (1.2M);
+      'Mortgage' (463k); 'Checking or savings account' (401k) and 'Bank
+      account or service'; 'Credit card' (349k) and 'Credit card or prepaid
+      card'; 'Money transfer, virtual currency, or money service'; 'Student
+      loan'; 'Vehicle loan or lease'; payday and personal loans.
+  - name: complaint_issue
+    entity: complaint
+    column: issue
+    description: What went wrong, e.g. 'Incorrect information on your report'. sub_product and sub_issue add detail.
+  - name: complaint_company
+    entity: complaint
+    column: company
+    description: Company named in the complaint, upper case, e.g. 'BANK OF AMERICA, NATIONAL ASSOCIATION', 'EQUIFAX, INC.'.
+  - name: complaint_state
+    entity: complaint
+    column: state
+    description: Consumer's state as a postal code. id_state holds the geo_id.
+  - name: complaint_date
+    entity: complaint
+    column: date_received
+    type: date
+  - name: company_response
+    entity: complaint
+    column: company_response_to_consumer
+    description: >
+      Outcome: Closed with explanation 11.4M, Closed with non-monetary relief
+      6.3M, Closed with monetary relief 223k, Untimely response 35k, and a few
+      older values (Closed, Closed with relief, Closed without relief, In progress).
+  - name: submitted_via
+    entity: complaint
+    column: submitted_via
+    description: Web (17.3M), Referral, Phone, Postal mail, Fax, Web Referral, Email.
+
+metrics:
+  - name: total_assets
+    entity: institution_timeseries
+    expression: SUM(value)
+    filters: ["variable = 'ASSET'"]
+    unit: USD
+    additivity: Sums across banks at one date. Never sum across dates.
+    description: Total assets at quarter end.
+  - name: total_deposits
+    entity: institution_timeseries
+    expression: SUM(value)
+    filters: ["variable = 'DEP'"]
+    unit: USD
+    additivity: Sums across banks at one date. Never sum across dates.
+    description: Total deposits at quarter end.
+  - name: quarterly_net_income
+    entity: institution_timeseries
+    expression: SUM(value)
+    filters: ["variable = 'NETINCQ'"]
+    unit: USD
+    additivity: Sums across banks and across quarters (four quarters make a year).
+    description: Net income earned in the quarter.
+  - name: return_on_assets
+    entity: institution_timeseries
+    expression: value
+    filters: ["variable = 'ROA'"]
+    unit: fraction
+    additivity: Not additive. For a group, compute SUM(net income) / SUM(average assets) instead of averaging ratios.
+    description: Year-to-date annualized return on assets of one bank.
+  - name: employees
+    entity: institution_timeseries
+    expression: SUM(value) / 1000
+    filters: ["variable = 'NUMEMP'"]
+    unit: full-time equivalents
+    additivity: Sums across banks at one date.
+    description: Employees (the stored value is times 1,000).
+  - name: bank_count
+    entity: institution
+    expression: COUNT(*)
+    filters: ["is_active"]
+    additivity: Sums across states and groups.
+    description: Number of active banks.
+  - name: branch_count
+    entity: branch
+    expression: COUNT(*)
+    filters: ["is_active"]
+    unit: branches
+    additivity: Additive across banks and places.
+    description: Number of open branches.
+  - name: complaint_count
+    entity: complaint
+    expression: COUNT(*)
+    additivity: Sums across companies, products, states and dates.
+    description: Number of consumer complaints.
+
+verified_queries:
+  - question: Which 10 banks had the most total assets at the latest quarter end?
+    sql: |
+      SELECT e.name, e.state_abbreviation, t.value AS total_assets_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_ENTITIES e
+        ON e.id_rssd = TRY_TO_NUMBER(t.id_rssd)
+      WHERE t.variable = 'ASSET' AND t.date = '2026-06-30'
+      ORDER BY t.value DESC
+      LIMIT 10
+  - question: How have Stock Yards Bank's assets, quarterly net income and ROA changed over the last 8 quarters?
+    sql: |
+      SELECT t.date,
+             MAX(IFF(t.variable = 'ASSET', t.value, NULL)) AS total_assets_usd,
+             MAX(IFF(t.variable = 'NETINCQ', t.value, NULL)) AS quarterly_net_income_usd,
+             MAX(IFF(t.variable = 'ROAQ', t.value, NULL)) AS roa_quarter
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_ENTITIES e
+        ON e.id_rssd = TRY_TO_NUMBER(t.id_rssd)
+      WHERE e.is_active AND e.name ILIKE 'Stock Yards Bank%'
+        AND t.variable IN ('ASSET', 'NETINCQ', 'ROAQ')
+        AND t.date >= '2024-09-30'
+      GROUP BY t.date
+      ORDER BY t.date
+  - question: How do Kentucky banks with $5-20 billion in assets compare on ROA, efficiency and margin?
+    sql: |
+      WITH latest AS (
+        SELECT TRY_TO_NUMBER(id_rssd) AS id_rssd, variable, value
+        FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_TIMESERIES
+        WHERE date = '2026-06-30' AND variable IN ('ASSET', 'ROA', 'EEFFR', 'NIMY')
+      )
+      SELECT e.name,
+             MAX(IFF(l.variable = 'ASSET', l.value, NULL)) AS total_assets_usd,
+             MAX(IFF(l.variable = 'ROA', l.value, NULL)) AS roa_ytd,
+             MAX(IFF(l.variable = 'EEFFR', l.value, NULL)) AS efficiency_ratio,
+             MAX(IFF(l.variable = 'NIMY', l.value, NULL)) AS net_interest_margin
+      FROM latest l
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_ENTITIES e
+        ON e.id_rssd = l.id_rssd
+      WHERE e.is_active AND e.state_abbreviation = 'KY'
+      GROUP BY e.name
+      HAVING total_assets_usd BETWEEN 5e9 AND 20e9
+      ORDER BY total_assets_usd DESC
+  - question: Which holding company owns Stock Yards Bank today?
+    sql: |
+      SELECT h.name_parent, h.category_parent, h.percent_control_of_offspring
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_HIERARCHY h
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_ENTITIES e
+        ON e.id_rssd = h.id_rssd_offspring
+      WHERE e.is_active AND e.name ILIKE 'Stock Yards Bank%'
+        AND NOT h.relationship_terminated AND h.parent_controls_offspring
+  - question: Which banks failed since 2023, and who took them over?
+    sql: |
+      SELECT transaction_date, name_predecessor AS failed_bank, name_successor AS acquirer
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_EVENTS
+      WHERE transformation_type = 'Failure' AND transaction_date >= '2023-01-01'
+      ORDER BY transaction_date
+  - question: Which products drew the most CFPB complaints about Wells Fargo in 2025?
+    sql: |
+      SELECT product, COUNT(*) AS complaints
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_CFPB_COMPLAINT
+      WHERE company ILIKE 'WELLS FARGO%'
+        AND date_received >= '2025-01-01' AND date_received < '2026-01-01'
+      GROUP BY product
+      ORDER BY complaints DESC
+      LIMIT 10
+  - question: What are the deposits of each Stock Yards Bank branch, using the FDIC cert to link branches to the bank?
+    sql: |
+      SELECT b.branch_name, b.city, t.value * 1000 AS branch_deposits_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_ENTITIES e
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FDIC_BRANCH_LOCATIONS_INDEX b
+        ON TRY_TO_NUMBER(b.fdic_institution_certificate_number) = e.fdic_cert
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FDIC_SUMMARY_OF_DEPOSITS_TIMESERIES t
+        ON t.fdic_branch_id = b.fdic_branch_id AND t.variable = 'DEPSUMBR' AND t.date = '2026-06-30'
+      WHERE e.is_active AND e.name ILIKE 'Stock Yards Bank%'
+      ORDER BY branch_deposits_usd DESC
+      LIMIT 10
+  - question: Which banks have the most open branches?
+    sql: |
+      SELECT e.name AS bank, COUNT(*) AS open_branches
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_BRANCH_ENTITIES b
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_ENTITIES e ON e.id_rssd = b.id_rssd_parent
+      WHERE b.is_active
+      GROUP BY e.name
+      ORDER BY open_branches DESC
+      LIMIT 10
+  - question: How many bank branches are open in each Kentucky county?
+    sql: |
+      SELECT g.geo_name AS county, COUNT(*) AS open_branches
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_BRANCH_ENTITIES b
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = b.id_county
+      WHERE b.is_active AND b.state_abbreviation = 'KY'
+      GROUP BY g.geo_name
+      ORDER BY open_branches DESC
+      LIMIT 10
+  - question: How has United Community Bank's (Greenville SC) balance sheet mix changed over the last 4 quarters, and which banks did it acquire?
+    sql: |
+      SELECT date,
+             SUM(IFF(variable = 'ASSET', value, 0)) AS total_assets,
+             SUM(IFF(variable = 'DEP', value, 0)) AS deposits,
+             SUM(IFF(variable = 'LNLSGR', value, 0)) AS loans,
+             SUM(IFF(variable IN ('LNRECONS', 'LNREAG', 'LNREMULT', 'LNRENRES'), value, 0)) AS cre_loans,
+             SUM(IFF(variable = 'SCUS', value, 0)) AS treasury_agency_securities,
+             SUM(IFF(variable IN ('FREPP', 'OTHBRF'), value, 0)) AS borrowings,
+             loans / NULLIF(deposits, 0) AS loan_to_deposit
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_TIMESERIES
+      WHERE id_rssd = '1017939' AND date >= '2025-09-30'
+        AND variable IN ('ASSET', 'DEP', 'LNLSGR', 'LNRECONS', 'LNREAG', 'LNREMULT', 'LNRENRES', 'SCUS', 'FREPP', 'OTHBRF')
+      GROUP BY date
+      ORDER BY date
+  - question: Which banks has United Community Bank (Greenville SC) acquired since 2023?
+    sql: |
+      SELECT transaction_date, name_predecessor, category_predecessor
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_EVENTS
+      WHERE id_rssd_successor = 1017939 AND transformation_type = 'Charter Discontinued'
+        AND transaction_date >= '2023-01-01'
+      ORDER BY transaction_date

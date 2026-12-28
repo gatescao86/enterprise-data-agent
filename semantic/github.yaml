@@ -1,0 +1,135 @@
+domain: github
+description: >
+  Public GitHub activity from the GH Archive event stream: 617M
+  repositories (first and last seen, 2011 to 2026-12), daily new stars per
+  repository, and the raw public event log (pushes, pull requests, issues,
+  releases, forks, stars) through 2026-09-23.
+synonyms: [github, open source, repositories, repos, stars, github stars, forks, pull requests, commits, pushes, issues, developer activity, open-source popularity, GH Archive]
+
+# Conventions:
+# - Repositories are named 'owner/repo' ('facebook/react'); look up the
+#   repo_id in GITHUB_REPOS first, then filter the other tables on repo_id.
+# - GITHUB_STARS.count is NEW stars that day (from WatchEvent), not the
+#   running total. Sum it for stars gained over a period.
+# - Star capture collapses after 2025-05: total new stars fall from about
+#   6M a month in 2024 to 2-3M in late 2025 and under 1M in most 2026 months,
+#   because GitHub reduced the public event feed. Compare stars only up to
+#   2025-05, and warn about anything later.
+# - Non-push events are also thin in recent data: about 17k
+#   PullRequestEvents a day worldwide in 2026-09, far below real activity.
+#   Treat per-repo PR, issue and star counts after 2025-05 as incomplete.
+# - GITHUB_EVENTS is enormous (several million events a day). ALWAYS filter
+#   created_at_timestamp to a short range and, when possible, repo_id.
+
+entities:
+  - name: repo
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GITHUB_REPOS
+    primary_key: [repo_id, repo_name]
+    description: >
+      616.6M rows of repo_name with the first and last dates each name
+      appeared in the event stream (torvalds/linux 2011-09-04 to 2026-12-21).
+      A renamed or transferred repo keeps its repo_id and gets one row per
+      name (ollama/ollama and jmorganca/ollama), so group by repo_id and pick
+      the name with the latest last_seen, or the join repeats each repo.
+  - name: daily_stars
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GITHUB_STARS
+    primary_key: [repo_id, date]
+    description: 272.8M rows of new stars per repo per day, 2011-02-12 to 2026-12-21. Days with no new stars have no row.
+  - name: event
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GITHUB_EVENTS
+    primary_key: id
+    description: >
+      Every public event 2011-02-12 to 2026-09-23 (row count too large to
+      count within the timeout). type is the event kind; actor_login is the
+      user; repo_id/repo_name and org_login identify where. payload (VARIANT)
+      and the flattened payload_* and issue_* columns hold details such as
+      the PR action ('opened', 'closed') and ref.
+
+relationships:
+  - from: daily_stars.repo_id
+    to: repo.repo_id
+    type: many_to_one
+  - from: event.repo_id
+    to: repo.repo_id
+    type: many_to_one
+
+dimensions:
+  - name: repo_name
+    entity: repo
+    column: repo_name
+    description: "'owner/repo', e.g. 'anthropics/claude-code'."
+  - name: event_type
+    entity: event
+    column: type
+    description: >
+      PushEvent (most), CreateEvent, DeleteEvent, PullRequestEvent,
+      IssueCommentEvent, IssuesEvent, WatchEvent (a star), PullRequestReviewEvent,
+      PullRequestReviewCommentEvent, ReleaseEvent, ForkEvent, MemberEvent,
+      PublicEvent, GollumEvent (wiki), DiscussionEvent.
+  - name: payload_action
+    entity: event
+    column: payload_action
+    description: Action for PR, issue and similar events ('opened', 'closed', 'reopened', 'created').
+  - name: event_time
+    entity: event
+    column: created_at_timestamp
+    type: timestamp
+  - name: org
+    entity: event
+    column: org_login
+  - name: star_date
+    entity: daily_stars
+    column: date
+    type: date
+
+metrics:
+  - name: new_stars
+    entity: daily_stars
+    expression: SUM(count)
+    unit: stars
+    additivity: Additive across days and repos. Undercounted after 2025-05.
+    description: Stars gained.
+  - name: event_count
+    entity: event
+    expression: COUNT(*)
+    unit: events
+    additivity: Additive.
+    description: Number of public events.
+
+verified_queries:
+  - question: How many stars did facebook/react gain each year?
+    sql: |
+      SELECT YEAR(s.date) AS year, SUM(s.count) AS new_stars
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GITHUB_STARS s
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GITHUB_REPOS r ON r.repo_id = s.repo_id
+      WHERE r.repo_name = 'facebook/react'
+      GROUP BY year
+      ORDER BY year
+  - question: Which repositories gained the most stars in 2024?
+    sql: |
+      WITH stars AS (
+        SELECT repo_id, SUM(count) AS new_stars
+        FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GITHUB_STARS
+        WHERE date BETWEEN '2024-01-01' AND '2024-12-31'
+        GROUP BY repo_id
+        ORDER BY new_stars DESC
+        LIMIT 10
+      )
+      SELECT r.repo_name, s.new_stars
+      FROM stars s
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GITHUB_REPOS r ON r.repo_id = s.repo_id
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY r.repo_id ORDER BY r.last_seen DESC) = 1
+      ORDER BY s.new_stars DESC
+  - question: What kinds of public GitHub events happened on September 20, 2026?
+    sql: |
+      SELECT type, COUNT(*) AS events
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GITHUB_EVENTS
+      WHERE created_at_timestamp >= '2026-09-20' AND created_at_timestamp < '2026-09-21'
+      GROUP BY type
+      ORDER BY events DESC
+  - question: How many pull requests were opened in anthropics/claude-code in September 2026?
+    sql: |
+      SELECT COUNT(*) AS prs_opened
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GITHUB_EVENTS
+      WHERE repo_id = 937253475 AND type = 'PullRequestEvent' AND payload_action = 'opened'
+        AND created_at_timestamp >= '2026-09-01' AND created_at_timestamp < '2026-10-01'

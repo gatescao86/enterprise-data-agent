@@ -1,0 +1,111 @@
+domain: export_trade
+description: >
+  US International Trade Administration export-help directories: export
+  assistance centers and Commercial Service posts (591, in the US and
+  abroad), ITA trade events (586, 2023-07 to 2026-09), foreign tender
+  leads (45, mostly UK) and vetted business service providers abroad
+  (124). Small reference lists, not trade statistics: for export volumes
+  use the international_economics domain (WTO).
+synonyms: [export assistance, export help, trade events, trade shows, trade missions, foreign buyer delegation, trade leads, foreign tenders, Commercial Service, US Export Assistance Center, ITA, International Trade Administration, SelectUSA, export screening]
+
+entities:
+  - name: export_assistance_center
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_TRADE_ADMINISTRATION_EXPORT_ASSISTANCE_CENTERS_INDEX
+    primary_key: international_trade_administration_export_assistance_center_id
+    description: >
+      591 offices: 340 in the US (by geo_id_state) and Commercial Service posts
+      abroad (India 14, China 11, Brazil 10, ...). Has name, post, address,
+      website, email and phone; associated_geo_id_zips (ARRAY) lists the ZIPs
+      a US center serves. Some offices appear twice under old and new names
+      ('Atlanta U.S. Export Assistance Center', 'U.S. Commercial Service Atlanta').
+  - name: trade_event
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_TRADE_ADMINISTRATION_TRADE_EVENTS_INDEX
+    primary_key: trade_event_id
+    description: >
+      586 events starting 2023-07 to 2026-09 (none scheduled after that, so
+      it can't answer "upcoming events"). relevant_industries is an ARRAY;
+      venue country and state are geo_ids.
+  - name: trade_lead
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_TRADE_ADMINISTRATION_TRADE_LEADS_INDEX
+    primary_key: trade_lead_id
+    description: 45 foreign government tender opportunities, mostly in the UK, with publication and tender dates.
+  - name: business_service_provider
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_TRADE_ADMINISTRATION_BUSINESS_SERVICE_PROVIDERS_INDEX
+    primary_key: business_service_provider_id
+    description: 124 firms abroad (legal, accounting, consulting, distributors, due diligence) listed by ITA, by country.
+  - name: screened_entity
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_TRADE_ADMINISTRATION_EXPORT_SCREENED_ENTITIES_INDEX
+    primary_key: export_restricted_entity_id
+    description: EMPTY (0 rows). The Consolidated Screening List of export-restricted parties is not loaded; say so rather than querying it.
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: Country and state names for geo_ids.
+
+relationships:
+  - from: export_assistance_center.geo_id_country
+    to: geography.geo_id
+    type: many_to_one
+  - from: trade_event.primary_venue_geo_id_country
+    to: geography.geo_id
+    type: many_to_one
+  - from: trade_lead.geo_id_country
+    to: geography.geo_id
+    type: many_to_one
+  - from: business_service_provider.geo_id_country
+    to: geography.geo_id
+    type: many_to_one
+
+dimensions:
+  - name: center_country
+    entity: export_assistance_center
+    column: geo_id_country
+    description: Country as a geo_id ('country/USA', 'country/IND').
+  - name: center_state
+    entity: export_assistance_center
+    column: geo_id_state
+    description: US state as a geo_id ('geoId/13').
+  - name: event_type
+    entity: trade_event
+    column: trade_event_type
+    description: >
+      'In-Person', 'Virtual / Online', 'Trade Event Partnership Program',
+      'Trade Event', 'Webinar', 'Seminar', 'Foreign Buyer Delegation', 'Trade
+      Show'; newer rows combine several with '; '. Match with ILIKE.
+  - name: event_start
+    entity: trade_event
+    column: start_date
+    type: date
+  - name: service_category
+    entity: business_service_provider
+    column: service_category
+    description: >
+      'Legal Services', 'Accounting, Auditing and Tax Services', 'Business
+      Consulting', 'Business Development', 'Vetting/Due Diligence', and others.
+
+metrics:
+  - name: event_count
+    entity: trade_event
+    expression: COUNT(*)
+    unit: events
+    additivity: Additive.
+    description: Number of trade events.
+
+verified_queries:
+  - question: Where are the export assistance offices in Georgia?
+    sql: |
+      SELECT international_trade_administration_export_assistance_center_name AS office, address, phone, email
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_TRADE_ADMINISTRATION_EXPORT_ASSISTANCE_CENTERS_INDEX
+      WHERE geo_id_state = 'geoId/13'
+  - question: How many ITA trade events of each type started in each year?
+    sql: |
+      SELECT YEAR(start_date) AS year, trade_event_type, COUNT(*) AS events
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_TRADE_ADMINISTRATION_TRADE_EVENTS_INDEX
+      GROUP BY year, trade_event_type
+      ORDER BY year, events DESC
+  - question: Which foreign tenders are still open?
+    sql: |
+      SELECT trade_lead_title, geo_id_country, published_date, tender_end_date, trade_lead_url
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_TRADE_ADMINISTRATION_TRADE_LEADS_INDEX
+      WHERE tender_end_date >= CURRENT_DATE
+      ORDER BY tender_end_date

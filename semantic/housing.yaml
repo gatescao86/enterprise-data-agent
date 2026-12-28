@@ -1,0 +1,177 @@
+domain: housing
+description: >
+  US housing supply and homelessness: Census construction spending (total,
+  residential, nonresidential, public and private, monthly 2009 to 2026-08),
+  building permits for new housing units by county, metro and state (1980 to
+  2026-08), and HUD's annual point-in-time homeless counts and shelter beds
+  by state and Continuum of Care (2007 to 2025).
+synonyms: [housing, construction, construction spending, building permits, new housing units, housing supply, single family, multifamily, homelessness, homeless count, point-in-time count, shelters, HUD, Continuum of Care]
+
+entities:
+  - name: construction_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_REAL_ESTATE_ATTRIBUTES
+    primary_key: variable
+    description: >
+      490 series from two Census surveys. Construction spending (Value Put in
+      Place): codes like ALL_SA, ALL_RES_SA, PRIVATE_TOTAL_SA, PUBLIC_TOTAL_SA,
+      ALL_NONRES_OFFICE_SA, each with _NSA, _A (annual) and statistical
+      variants (_COEFF_, _STD_ERR_) that are NOT spending. Building permits:
+      TOTAL_UNITS_*, UNITS_1_UNIT_*, TOTAL_BLDGS_*, VALUE_* with _M (current
+      month), _M_YTD (year to date), _A (annual) and _REP_ (reported only,
+      without imputation). building_use names the type (Office, Commercial,
+      Single Family Houses, Five-or-More Family Buildings, ...).
+  - name: construction_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_REAL_ESTATE_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      34.2M rows, unique on [geo_id, variable, date]. Spending is national only
+      ('country/USA'); monthly _SA values are seasonally adjusted ANNUAL RATES
+      in USD (2026-08 total = 2.21 trillion), so never sum months of _SA.
+      Permits cover the nation, regions, divisions, 52 states, 423 metros and
+      ~3,100 counties; monthly permit counts are not seasonally adjusted and
+      can be summed over months. Annual permits also have country/PRI and
+      country/VIR rows besides country/USA.
+  - name: homeless_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.HOUSING_URBAN_DEVELOPMENT_ATTRIBUTES
+    primary_key: variable
+    description: >
+      1,331 series from HUD's Point-in-Time count and Housing Inventory Count:
+      overall, sheltered and unsheltered homeless people by household type,
+      age, race, veterans, youth and chronic homelessness, plus shelter beds
+      and units by program type. Codes are snake_case names
+      (overall_homeless, unsheltered_homeless_veterans).
+  - name: homeless_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.HOUSING_URBAN_DEVELOPMENT_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      3.0M rows, one count per year (dates are Dec 31; the count is taken in
+      January). geo_id is a state ('geoId/06') or a Continuum of Care
+      ('CoC/CA-600' = Los Angeles). THERE IS NO NATIONAL ROW: sum the state
+      rows (geo_id LIKE 'geoId/%'), and never add CoCs to states (CoCs are
+      inside states). 2021 counts are low (380k vs ~580k) because many CoCs
+      skipped the unsheltered count during COVID.
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: Names and levels for geo_ids (State, County, CensusCoreBasedStatisticalArea, ContinuumOfCare).
+
+relationships:
+  - from: construction_timeseries.variable
+    to: construction_attributes.variable
+    type: many_to_one
+  - from: homeless_timeseries.variable
+    to: homeless_attributes.variable
+    type: many_to_one
+  - from: construction_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: homeless_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+
+dimensions:
+  - name: construction_variable
+    entity: construction_timeseries
+    column: variable
+    description: Headline construction and permit series.
+    values:
+      ALL_SA: Total construction spending, monthly, seasonally adjusted annual rate (USD).
+      ALL_RES_SA: Residential construction spending, SAAR (USD).
+      PRIVATE_TOTAL_SA: Private construction spending, SAAR (USD).
+      PUBLIC_TOTAL_SA: Public construction spending, SAAR (USD).
+      PRIVATE_RES_NEW_SINGLEFAM_SA: New single-family construction spending, SAAR (USD).
+      PRIVATE_RES_NEW_MULTIFAM_SA: New multifamily construction spending, SAAR (USD).
+      ALL_A: Total construction spending, annual (USD; 2.24 trillion in 2025).
+      TOTAL_UNITS_M: Housing units authorized by building permits, monthly (count, with imputation).
+      TOTAL_UNITS_A: Housing units authorized, annual (count; 1,431,616 in 2025).
+      UNITS_1_UNIT_M: Single-family units authorized, monthly (count).
+      UNITS_1_UNIT_A: Single-family units authorized, annual (count).
+  - name: building_use
+    entity: construction_attributes
+    column: building_use
+    description: Project or building type, e.g. 'Office', 'Health care', 'Single Family Houses', 'Five-or-More Family Buildings'.
+  - name: homeless_variable
+    entity: homeless_timeseries
+    column: variable
+    description: Headline homelessness series (people counted on one night).
+    values:
+      overall_homeless: All homeless people.
+      sheltered_total_homeless: In emergency shelter, transitional housing or safe havens.
+      unsheltered_homeless: On the street or other places not meant for habitation.
+      overall_homeless_individuals: People not in families with children.
+      overall_homeless_people_in_families: People in families with children.
+      overall_chronically_homeless: Chronically homeless people.
+      overall_homeless_veterans: Homeless veterans.
+      total_yearround_beds_emergency_shelter_es: Year-round emergency shelter beds.
+  - name: homeless_measure
+    entity: homeless_attributes
+    column: measure
+    values:
+      Homelessness: Counts of homeless people (overall and by group).
+      Sheltered Homelessness: Sheltered counts.
+      Unsheltered Homelessness: Unsheltered counts.
+      Beds: Shelter and housing beds.
+      Units: Shelter units.
+  - name: place
+    entity: geography
+    column: geo_name
+    description: State, county, metro or Continuum of Care name, e.g. 'Los Angeles City & County CoC'.
+  - name: geo_level
+    entity: geography
+    column: level
+    description: State, County, CensusCoreBasedStatisticalArea, CensusRegion, CensusDivision, Country or ContinuumOfCare.
+
+metrics:
+  - name: homeless_people
+    entity: homeless_timeseries
+    expression: SUM(value)
+    filters: ["variable = 'overall_homeless'"]
+    unit: people
+    additivity: Sums across states, or across CoCs, for one year. Never across years, and never mix states with CoCs.
+    description: People experiencing homelessness on the count night.
+  - name: permitted_housing_units
+    entity: construction_timeseries
+    expression: SUM(value)
+    filters: ["variable = 'TOTAL_UNITS_M'"]
+    unit: housing units
+    additivity: Sums across months and across counties within a state. Never add a county to its state or metro.
+    description: New housing units authorized by building permits.
+
+verified_queries:
+  - question: How many people were homeless in the US each year since 2019?
+    sql: |
+      SELECT YEAR(date) AS year, SUM(value) AS homeless_people
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.HOUSING_URBAN_DEVELOPMENT_TIMESERIES
+      WHERE variable = 'overall_homeless' AND geo_id LIKE 'geoId/%'
+        AND date >= '2019-01-01'
+      GROUP BY year
+      ORDER BY year
+  - question: Which states had the most unsheltered homeless people in 2025?
+    sql: |
+      SELECT g.geo_name AS state, t.value AS unsheltered
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.HOUSING_URBAN_DEVELOPMENT_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'unsheltered_homeless' AND t.date = '2025-12-31'
+        AND t.geo_id LIKE 'geoId/%'
+      ORDER BY unsheltered DESC
+      LIMIT 10
+  - question: How has total US construction spending trended over the last year?
+    sql: |
+      SELECT date, value AS total_construction_saar_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_REAL_ESTATE_TIMESERIES
+      WHERE variable = 'ALL_SA' AND geo_id = 'country/USA' AND date >= '2025-08-01'
+      ORDER BY date
+  - question: Which counties permitted the most new housing units in 2025?
+    sql: |
+      SELECT g.geo_name AS county, t.geo_id, t.value AS units_permitted
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_REAL_ESTATE_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'TOTAL_UNITS_A' AND t.date = '2025-12-31' AND g.level = 'County'
+      ORDER BY units_permitted DESC
+      LIMIT 10
+  - question: How many housing units were permitted in Georgia each month of 2026?
+    sql: |
+      SELECT date, value AS units_permitted
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_REAL_ESTATE_TIMESERIES
+      WHERE variable = 'TOTAL_UNITS_M' AND geo_id = 'geoId/13' AND date >= '2026-01-01'
+      ORDER BY date

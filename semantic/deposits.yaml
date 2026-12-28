@@ -1,0 +1,149 @@
+domain: deposits
+description: >
+  FDIC Summary of Deposits: every FDIC-insured bank branch and the deposits it
+  reports once a year, as of June 30 (1994 to 2026). The data is branch-level only.
+synonyms: [bank deposits, branch deposits, deposit market share, bank size, bank branches]
+
+entities:
+  - name: branch
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FDIC_BRANCH_LOCATIONS_INDEX
+    primary_key: fdic_branch_id
+    description: >
+      One row per FDIC-insured branch (77,985), with its current owner and
+      location. fdic_branch_id is unique. holding_company_name is NULL for
+      about 8% of branches (banks without a holding company), so use
+      COALESCE(holding_company_name, institution_name) to rank banks.
+  - name: deposit_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FDIC_SUMMARY_OF_DEPOSITS_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Seven rows, one per variable. All of them are listed under the
+      deposit_variable dimension below, so you rarely need to query this table.
+  - name: deposit_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FDIC_SUMMARY_OF_DEPOSITS_TIMESERIES
+    primary_key: [fdic_institution_id, fdic_branch_id, variable, date]
+    description: >
+      One row per branch, variable and year (dates are always June 30).
+      Filter on the variable code directly (e.g. variable = 'DEPSUMBR'). There
+      is no need to join deposit_attributes or to search variable names.
+
+relationships:
+  - from: deposit_timeseries.fdic_branch_id
+    to: branch.fdic_branch_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched rows across all years
+  - from: deposit_timeseries.variable
+    to: deposit_attributes.variable
+    type: many_to_one
+
+dimensions:
+  - name: deposit_variable
+    entity: deposit_timeseries
+    column: variable
+    description: Which measure a row holds. Codes, grain and years covered.
+    values:
+      DEPSUMBR: Branch deposits (branch level, 1994-2026). The one to use for branch, geographic and market-share questions.
+      DEPSUM: Total deposits of the whole institution (institution level, 1994-2026).
+      DEPDOM: Domestic deposits of the whole institution (institution level, 1994-2026).
+      ASSET: Total assets of the institution (institution level, 1994-2026).
+      ESCROW: Escrow deposits (institution level, 1998-2011 only).
+      INSBRDD: Demand deposits in insured branches in Puerto Rico and US territories (institution level, 1994-2007 only).
+      INSBRTS: Time and savings deposits in insured branches in Puerto Rico and US territories (institution level, 1994-2007 only).
+  - name: deposit_date
+    entity: deposit_timeseries
+    column: date
+    type: date
+    description: Always June 30 of the reporting year. The latest date is 2026-06-30.
+  - name: bank_name
+    entity: branch
+    column: institution_name
+    description: Legal name of the bank, e.g. 'Jpmorgan Chase Bank, National Association' (mixed case, so use ILIKE).
+  - name: holding_company
+    entity: branch
+    column: holding_company_name
+    description: Parent company, e.g. 'Jpmorgan Chase & Co.'. NULL for about 8% of branches.
+  - name: branch_type
+    entity: branch
+    column: branch_type
+    description: >
+      92% are 'Full Service - Brick And Mortar'. The other values are 'Full Service - Retail',
+      'Full Service - Home Banking', and 11 'Limited Service - ...' types
+      (Drive Thru/Detached Facility, Loan Production, Mobile/Seasonal, Trust, ...).
+  - name: branch_city
+    entity: branch
+    column: city
+  - name: branch_state
+    entity: branch
+    column: geo_id_state
+    description: State of the branch as a geo_id, not a postal code.
+  - name: branch_county
+    entity: branch
+    column: geo_id_county
+    description: County of the branch as a geo_id.
+  - name: branch_metro_area
+    entity: branch
+    column: geo_id_cbsa
+    description: Metro or micro area (CBSA) of the branch as a geo_id.
+
+metrics:
+  - name: total_branch_deposits
+    entity: deposit_timeseries
+    expression: SUM(value) * 1000
+    filters: ["variable = 'DEPSUMBR'"]
+    unit: USD
+    additivity: Sums across branches, banks and places. Never sum across dates.
+    description: Deposits held at branches, in dollars. Use it for totals, rankings and market share.
+  - name: reporting_branch_count
+    entity: deposit_timeseries
+    expression: COUNT(DISTINCT fdic_branch_id)
+    filters: ["variable = 'DEPSUMBR'"]
+    additivity: Count within one date. Never sum across dates.
+    description: Branches that reported deposits in a given year.
+  - name: institution_total_deposits
+    entity: deposit_timeseries
+    expression: SUM(value) * 1000
+    filters: ["variable = 'DEPSUM'"]
+    unit: USD
+    additivity: Sums across institutions. Never sum across dates, and never add to branch deposits.
+    description: Whole-institution deposits, in dollars. One row per institution per year.
+  - name: institution_total_assets
+    entity: deposit_timeseries
+    expression: SUM(value) * 1000
+    filters: ["variable = 'ASSET'"]
+    unit: USD
+    additivity: Sums across institutions. Never sum across dates.
+    description: Whole-institution total assets, in dollars.
+
+verified_queries:
+  - question: What were total US branch deposits in the latest year, and how many branches reported?
+    sql: |
+      SELECT date, SUM(value) * 1000 AS total_branch_deposits_usd,
+             COUNT(DISTINCT fdic_branch_id) AS branches
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FDIC_SUMMARY_OF_DEPOSITS_TIMESERIES
+      WHERE variable = 'DEPSUMBR'
+        AND date = (SELECT MAX(date)
+                    FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FDIC_SUMMARY_OF_DEPOSITS_TIMESERIES
+                    WHERE variable = 'DEPSUMBR')
+      GROUP BY date
+  - question: Which 5 banking groups held the most branch deposits in 2026?
+    sql: |
+      SELECT COALESCE(b.holding_company_name, b.institution_name) AS banking_group,
+             SUM(t.value) * 1000 AS branch_deposits_usd,
+             COUNT(*) AS branches
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FDIC_SUMMARY_OF_DEPOSITS_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FDIC_BRANCH_LOCATIONS_INDEX b
+        ON t.fdic_branch_id = b.fdic_branch_id
+      WHERE t.variable = 'DEPSUMBR' AND t.date = '2026-06-30'
+      GROUP BY banking_group
+      ORDER BY branch_deposits_usd DESC
+      LIMIT 5
+  - question: How have JPMorgan Chase Bank's branch deposits changed since 2020?
+    sql: |
+      SELECT t.date, SUM(t.value) * 1000 AS branch_deposits_usd, COUNT(*) AS branches
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FDIC_SUMMARY_OF_DEPOSITS_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FDIC_BRANCH_LOCATIONS_INDEX b
+        ON t.fdic_branch_id = b.fdic_branch_id
+      WHERE t.variable = 'DEPSUMBR' AND t.date >= '2020-06-30'
+        AND b.institution_name ILIKE 'JPMorgan Chase Bank%'
+      GROUP BY t.date
+      ORDER BY t.date

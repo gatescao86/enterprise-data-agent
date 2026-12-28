@@ -1,0 +1,335 @@
+domain: demographics
+description: >
+  Who lives where and who is moving: Census American Community Survey (ACS)
+  population, income, housing and social statistics (2005 to 2025, down to
+  block groups), IRS migration between states and counties from tax returns
+  (2012 to 2024), and USPS change-of-address requests (July 2019 to June 2023).
+synonyms: [population, census, ACS, American Community Survey, household income, median income, migration, people moving, inflow, outflow, change of address, demographics]
+
+entities:
+  - name: acs_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AMERICAN_COMMUNITY_SURVEY_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Catalog of 468,310 ACS series. Always find the variable code here
+      first (see the acs_variable dimension for how codes are built and the
+      common ones). The unit column is unreliable: dollar series say 'Count'.
+  - name: acs_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AMERICAN_COMMUNITY_SURVEY_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      One row per series, place and survey year: 35 billion rows. Always
+      filter on an exact variable, and on geo_id or a geography level; never
+      scan it to discover series. date is December 31 of the survey year (for
+      5-year estimates, the last year of the window: 2024-12-31 = 2020-2024).
+      1-year estimates cover only places with 65,000+ people (2024: 52
+      states, 861 counties, 643 cities, 535 metro areas) and skip 2020;
+      5-year estimates cover every county, city, ZIP code (ZCTA), tract and
+      block group.
+  - name: migration_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_MIGRATION_BY_CHARACTERISTIC_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Catalog of 1,112 IRS migration series, each one return group x measure
+      x age group x income bracket. Filter these columns rather than typing
+      codes: the codes mix two kinds of dash ('–' and '-').
+  - name: migration_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_MIGRATION_BY_CHARACTERISTIC_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      One row per series, state and year: 50 states plus DC, no counties and
+      no national total (sum the states). Annual, 2012-12-31 to 2024-12-31;
+      a date covers moves between the previous year's and that year's tax
+      filings (2024-12-31 = moved between 2023 and 2024).
+  - name: migration_flow
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_ORIGIN_DESTINATION_MIGRATION_TIMESERIES
+    primary_key: [from_geo_id, to_geo_id, variable_name, date]
+    description: >
+      Moves from one place to another, from IRS address changes: state to
+      state (complete every year) and county to county. Annual, 2012 to 2024,
+      dated like migration_timeseries. There is no variable code: filter on
+      variable_name. Rows with from_geo_id = to_geo_id count people who did
+      not move. County flows for 2021 and 2022 cover only about 1,150 of
+      3,143 counties. 261 small flows are suppressed (value NULL).
+  - name: usps_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPS_ADDRESS_CHANGE_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Eighteen USPS change-of-address series, all listed under the
+      usps_variable dimension, so you rarely need to query this table.
+  - name: usps_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPS_ADDRESS_CHANGE_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      Monthly change-of-address requests per place, 2019-07-31 to 2023-06-30
+      (the data stops there). Places: 31,219 ZIP codes (ZCTA), 19,722 cities,
+      52 states (with DC and Puerto Rico), and a few independent cities and
+      territories. There is no US total row: sum the states. geo_name holds
+      the place name, so no join is needed.
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: >
+      Names and levels for geo_ids: 'country/USA' = United States, 'geoId/06'
+      = California, 'geoId/06037' = Los Angeles County, 'geoId/C35620' = New
+      York-Newark-Jersey City metro area. Join it for place names and filter
+      on `level` to compare places of one kind.
+
+relationships:
+  - from: acs_timeseries.variable
+    to: acs_attributes.variable
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched variables (checked for California)
+  - from: acs_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids (checked on B01003_001E_5YR, 2024)
+  - from: migration_timeseries.variable
+    to: migration_attributes.variable
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched variables
+  - from: migration_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+  - from: migration_flow.from_geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+  - from: migration_flow.to_geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+  - from: usps_timeseries.variable
+    to: usps_attributes.variable
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched variables
+  - from: usps_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+
+dimensions:
+  # ---- ACS ----
+  - name: acs_variable
+    entity: acs_attributes
+    column: variable
+    description: >
+      Codes are <table>_<line><E|M>_<1YR|5YR>, sometimes with a year suffix.
+      E = estimate, M = margin of error (always use E unless asked).
+      1YR and 5YR are different surveys: never mix them in one comparison.
+      Some series (mostly dollar amounts) come as one variable per year,
+      with the year in the code and values in that year's dollars, e.g.
+      B19013_001E_1YR_2024; others are one variable with many dates, e.g.
+      B01003_001E_1YR. Search variable_name or series_id when a code is not
+      listed here.
+    values:
+      B01003_001E_1YR: Total population, 1-year (places with 65,000+ people).
+      B01003_001E_5YR: Total population, 5-year (every place).
+      B19013_001E_1YR_<year>: Median household income in <year> dollars, 1-year (2005 to 2025, no 2020).
+      B19013_001E_5YR_<year>: Median household income in <year> dollars, 5-year (2009 to 2024).
+      B25077_001E_1YR: Median value of owner-occupied homes (USD), 1-year.
+      B25077_001E_5YR: Median value of owner-occupied homes (USD), 5-year.
+      B25064_001E_1YR: Median gross rent (USD), 1-year.
+      B25064_001E_5YR: Median gross rent (USD), 5-year.
+  - name: acs_series_id
+    entity: acs_attributes
+    column: series_id
+    description: The ACS table code, e.g. 'B01003' (total population), 'B19013' (median household income). Groups all lines of one table.
+  - name: acs_census_subject
+    entity: acs_attributes
+    column: census_subject
+    description: >
+      Topic of the series. Largest: 'Industry, Occupation, and Class of
+      Worker', 'Income', 'Earnings', 'Housing Characteristics', 'Migration/
+      Residence 1 Year Ago', 'Commuting (Journey to Work); Place of Work',
+      'Place of Birth', 'Poverty Status', 'Health Insurance Coverage', 'Age;
+      Sex', 'Race', 'Educational Attainment; Undergraduate Field of Degree'.
+  - name: acs_race
+    entity: acs_attributes
+    column: race
+    description: >
+      Set when a series is limited to one race or ethnic group: 'White
+      Alone', 'Black or African American Alone', 'Asian Alone', 'Hispanic or
+      Latino', 'White Alone, Not Hispanic or Latino', 'Two or More Races', ...
+      NULL for series covering everyone (70% of series).
+  - name: acs_measurement_period
+    entity: acs_attributes
+    column: measurement_period
+    description: "'1YR' (one-year estimates) or '5YR' (five-year estimates). Never mix them."
+  - name: acs_measurement_type
+    entity: acs_attributes
+    column: measurement_type
+    description: "'Estimate' or 'Margin of Error'."
+  - name: acs_date
+    entity: acs_timeseries
+    column: date
+    type: date
+    description: December 31 of the survey year (end of the window for 5-year estimates). 1-year 2005 to 2025 without 2020; 5-year 2009 to 2024.
+
+  # ---- IRS migration ----
+  - name: migration_return_group
+    entity: migration_attributes
+    column: return_group
+    values:
+      Total Returns: Everyone who filed in the state.
+      Non-migrant Returns: Filed at the same address both years.
+      Same State Returns: Moved within the state.
+      Inflow Returns: Moved into the state from another state or abroad.
+      Outflow Returns: Moved out of the state.
+  - name: migration_unit
+    entity: migration_attributes
+    column: unit
+    description: >
+      'Individuals' (people), 'Returns' (roughly households) or 'USD'
+      (adjusted gross income; variable_name says whether from Year 1 or Year 2).
+  - name: migration_age_group
+    entity: migration_attributes
+    column: age_group
+    description: "Age of the primary taxpayer: 'All Ages', 'Under 26', '26 under 35', '35 under 45', '45 under 55', '55 under 65', '65 and over'."
+  - name: migration_income_bracket
+    entity: migration_attributes
+    column: income_bracket
+    description: "'All AGI classes', or one of 7 brackets from '$1 under $10,000' to '$200,000 or more'."
+  - name: migration_date
+    entity: migration_timeseries
+    column: date
+    type: date
+    description: December 31, 2012 to 2024. 2024-12-31 = moves between the 2023 and 2024 filings.
+  - name: migration_flow_variable
+    entity: migration_flow
+    column: variable_name
+    values:
+      Number of Individuals: People who moved.
+      Number of Returns: Tax returns (roughly households) that moved.
+      Adjusted Gross Income: Income of the movers, in USD.
+  - name: migration_flow_date
+    entity: migration_flow
+    column: date
+    type: date
+    description: December 31, 2012 to 2024, dated like migration_date.
+
+  # ---- USPS change of address ----
+  - name: usps_variable
+    entity: usps_timeseries
+    column: variable
+    description: >
+      Direction x request type. Net = inbound minus outbound (negative means
+      more requests to leave). The breakdowns do not add up to the total:
+      use the _total series for overall counts.
+    values:
+      inbound_address_changes_total: Requests to move into the place.
+      outbound_address_changes_total: Requests to move out of the place.
+      net_address_changes_total: Inbound minus outbound.
+      <direction>_address_changes_individuals: Requests filed by individuals.
+      <direction>_address_changes_families: Requests filed for families.
+      <direction>_address_changes_businesses: Requests filed by businesses.
+      <direction>_address_changes_permanent: Permanent moves.
+      <direction>_address_changes_temporary: Temporary moves.
+  - name: usps_place_name
+    entity: usps_timeseries
+    column: geo_name
+    description: Place name, e.g. 'California', a city name or a ZIP code.
+  - name: usps_date
+    entity: usps_timeseries
+    column: date
+    type: date
+    description: Last day of the month, 2019-07-31 to 2023-06-30.
+
+  # ---- Places ----
+  - name: place_name
+    entity: geography
+    column: geo_name
+    description: e.g. 'California', 'Los Angeles County', 'New York-Newark-Jersey City, NY-NJ Metro Area'.
+  - name: place_level
+    entity: geography
+    column: level
+    description: >
+      'Country', 'State', 'County', 'City', 'CensusCoreBasedStatisticalArea'
+      (metro areas), 'CensusZipCodeTabulationArea', 'CensusTract',
+      'CensusBlockGroup', ... Filter on it to compare places of one kind.
+
+metrics:
+  - name: acs_value
+    entity: acs_timeseries
+    expression: value
+    unit: depends on the series (people, households, USD, years, ...)
+    additivity: >
+      Counts sum across places of one level (states to a national total).
+      Medians and other dollar figures never sum or average across places.
+    description: Value of one ACS series for one place and year. Pick one variable, one measurement period and one geography level.
+  - name: migration_value
+    entity: migration_timeseries
+    expression: value
+    unit: individuals, returns or USD (see migration_unit)
+    additivity: Sums across states for one series and year. Do not sum across return groups (Total includes the others).
+    description: People, returns or income in one return group for one state and year.
+  - name: net_migration
+    entity: migration_timeseries
+    expression: >
+      SUM(IFF(a.return_group = 'Inflow Returns', value, 0))
+      - SUM(IFF(a.return_group = 'Outflow Returns', value, 0))
+    filters: ["a.unit = 'Individuals'", "a.age_group = 'All Ages'", "a.income_bracket = 'All AGI classes'"]
+    unit: individuals
+    additivity: Sums across years. Do not sum across states (moves between them cancel out).
+    description: People moving into a state minus people moving out, joined to migration_attributes as a.
+  - name: migration_flow_value
+    entity: migration_flow
+    expression: value
+    unit: individuals, returns or USD (see migration_flow_variable)
+    additivity: Sums across origins or destinations for one variable_name and year. Leave out from_geo_id = to_geo_id rows when counting movers.
+    description: Size of the flow from from_geo_id to to_geo_id.
+  - name: usps_value
+    entity: usps_timeseries
+    expression: value
+    unit: requests
+    additivity: Sums across months, and across states for one variable. Do not sum the request-type breakdowns.
+    description: Change-of-address requests for one series, place and month.
+
+verified_queries:
+  - question: Which 10 states had the largest population in 2024?
+    sql: |
+      SELECT g.geo_name AS state, t.value AS population
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AMERICAN_COMMUNITY_SURVEY_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'B01003_001E_1YR' AND t.date = '2024-12-31' AND g.level = 'State'
+      ORDER BY population DESC
+      LIMIT 10
+  - question: What was the median household income in each state in 2024?
+    sql: |
+      SELECT g.geo_name AS state, t.value AS median_household_income_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AMERICAN_COMMUNITY_SURVEY_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'B19013_001E_1YR_2024' AND g.level = 'State'
+      ORDER BY median_household_income_usd DESC
+  - question: Which states gained or lost the most people to migration in 2024 (IRS)?
+    sql: |
+      SELECT g.geo_name AS state,
+             SUM(IFF(a.return_group = 'Inflow Returns', t.value, 0)) AS moved_in,
+             SUM(IFF(a.return_group = 'Outflow Returns', t.value, 0)) AS moved_out,
+             moved_in - moved_out AS net_migration
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_MIGRATION_BY_CHARACTERISTIC_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_MIGRATION_BY_CHARACTERISTIC_ATTRIBUTES a ON a.variable = t.variable
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.date = '2024-12-31' AND a.unit = 'Individuals'
+        AND a.age_group = 'All Ages' AND a.income_bracket = 'All AGI classes'
+      GROUP BY state
+      ORDER BY net_migration DESC
+  - question: Where did people leaving California move to in 2024?
+    sql: |
+      SELECT g.geo_name AS destination, f.value AS people
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_ORIGIN_DESTINATION_MIGRATION_TIMESERIES f
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = f.to_geo_id
+      WHERE f.from_geo_id = 'geoId/06' AND f.to_geo_id <> 'geoId/06'
+        AND f.variable_name = 'Number of Individuals' AND f.date = '2024-12-31'
+      ORDER BY people DESC
+      LIMIT 10
+  - question: Which states had the most net change-of-address requests in the last 12 months of USPS data?
+    sql: |
+      SELECT geo_name AS state, SUM(value) AS net_address_changes
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPS_ADDRESS_CHANGE_TIMESERIES
+      WHERE variable = 'net_address_changes_total'
+        AND date BETWEEN '2022-07-31' AND '2023-06-30'
+        AND geo_id IN (SELECT geo_id FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX WHERE level = 'State')
+      GROUP BY state
+      ORDER BY net_address_changes DESC

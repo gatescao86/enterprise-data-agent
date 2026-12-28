@@ -1,0 +1,211 @@
+domain: aviation
+description: >
+  US air traffic from the Department of Transportation T-100 segment data:
+  monthly passengers, seats, departures, freight and mail for every
+  carrier, aircraft type and airport pair touching the US, from 1990-01 to
+  2026-08. Includes reference lists of airports, airlines and aircraft
+  types.
+synonyms: [aviation, airlines, air travel, flights, airports, passengers, enplanements, air traffic, routes, air cargo, air freight, seats, load factor, departures, carriers, aircraft, T-100, DOT, BTS]
+
+# Conventions:
+# - One timeseries row per segment group (carrier + aircraft + origin +
+#   destination + service class), variable and month. date is the month end
+#   (2025-07-31 = July 2025). flight_type_id is a hash of that grouping.
+# - Filter airports through AIRPORT_INDEX on airport_alpha_code ('ATL'):
+#   one airport has several airport_ids over time (ATL = 30397ATL in recent
+#   data), so never hard-code an id. The same goes for carriers: Delta has
+#   four aircraft_carrier_ids, so filter on carrier_name.
+# - Passengers count each non-stop segment, so a connecting traveler counts
+#   once per flight leg.
+
+entities:
+  - name: segment
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_TRANSPORTATION_TIMESERIES
+    primary_key: [flight_type_id, variable, date]
+    description: >
+      112.7M rows, monthly 1990-01 to 2026-08 (about 400k rows a month).
+      Covers US and foreign carriers flying to, from or within the US. Filter
+      on variable and a date range. All four service classes are included;
+      filter service_class for scheduled passenger traffic only.
+  - name: segment_variable
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_TRANSPORTATION_ATTRIBUTES
+    primary_key: variable
+    description: The 10 monthly variables, listed under variable below.
+  - name: airport
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AIRPORT_INDEX
+    primary_key: airport_id
+    description: >
+      5,126 airport ids for 2,532 IATA codes (an airport is re-listed when its
+      DOT code changes). Has name, city, state and country geo_ids, ICAO code
+      (KATL) and coordinates.
+  - name: carrier
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AIRCRAFT_CARRIER_INDEX
+    primary_key: aircraft_carrier_id
+    description: >
+      957 carrier ids. carrier_type (Domestic Carrier, Foreign Carrier, ...)
+      and oai_carrier_type (size class, e.g. 'Major Carrier - $1B+ in
+      revenue'). Several ids can share one carrier_name.
+  - name: aircraft
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AIRCRAFT_INDEX
+    primary_key: aircraft_id
+    description: 698 aircraft types with name ('Boeing 737 Max 8-200'), group ('Jet, 2-Engine') and cabin configuration (Passenger, Cargo, ...).
+
+relationships:
+  - from: segment.origin_airport_id
+    to: airport.airport_id
+    type: many_to_one
+  - from: segment.destination_airport_id
+    to: airport.airport_id
+    type: many_to_one
+  - from: segment.aircraft_carrier_id
+    to: carrier.aircraft_carrier_id
+    type: many_to_one
+  - from: segment.aircraft_id
+    to: aircraft.aircraft_id
+    type: many_to_one
+  - from: segment.variable
+    to: segment_variable.variable
+    type: many_to_one
+
+dimensions:
+  - name: variable
+    entity: segment
+    column: variable
+    values:
+      PASSENGERS_TRANSPORTED: Passengers carried on the non-stop segment (count).
+      AVAILABLE_SEATS: Seats flown (count).
+      DEPARTURES_PERFORMED: Flights actually flown (count).
+      DEPARTURES_SCHEDULED: Flights scheduled (count; 0 for non-scheduled service).
+      FREIGHT_TRANSPORTED: Freight (pounds).
+      MAIL_TRANSPORTED: Mail (pounds).
+      AVAILABLE_CAPACITY_PAYLOAD_POUNDS: Payload capacity (pounds).
+      AIRBORNE_IN_MINUTES: Total airborne minutes.
+      RAMP_IN_MINUTES: Total ramp-to-ramp minutes.
+      DISTANCE: Distance between the airports (miles). A property of the route; never sum it.
+  - name: service_class
+    entity: segment
+    column: service_class
+    values:
+      Scheduled Passenger/Cargo Service: Regular airline flights (about 80% of rows).
+      Non-Scheduled Civilian Passenger Service: Charters.
+      Scheduled All Cargo Service: Scheduled freighters.
+      Non-Scheduled Civilian All Cargo Service: Cargo charters.
+  - name: month
+    entity: segment
+    column: date
+    type: date
+    description: Month-end date.
+  - name: airport_code
+    entity: airport
+    column: airport_alpha_code
+    description: IATA code ('ATL', 'JFK', 'LHR').
+  - name: airport_state
+    entity: airport
+    column: state_geo_id
+    description: US state as a geo_id ('geoId/13'); null outside the US.
+  - name: airport_country
+    entity: airport
+    column: country_geo_id
+    description: Country ('country/USA').
+  - name: carrier_name
+    entity: carrier
+    column: carrier_name
+    description: Airline name ('Delta Air Lines Inc.', 'Southwest Airlines Co.'); match with ILIKE.
+  - name: carrier_type
+    entity: carrier
+    column: carrier_type
+  - name: aircraft_group
+    entity: aircraft
+    column: aircraft_group
+
+metrics:
+  - name: passengers
+    entity: segment
+    expression: SUM(value)
+    filters: ["variable = 'PASSENGERS_TRANSPORTED'"]
+    unit: passengers
+    additivity: Sums across segments, carriers and months. Connecting travelers count once per leg.
+    description: Segment passengers.
+  - name: seats
+    entity: segment
+    expression: SUM(value)
+    filters: ["variable = 'AVAILABLE_SEATS'"]
+    unit: seats
+    additivity: Additive.
+    description: Seats flown.
+  - name: load_factor
+    entity: segment
+    expression: >
+      SUM(IFF(variable = 'PASSENGERS_TRANSPORTED', value, 0))
+      / NULLIF(SUM(IFF(variable = 'AVAILABLE_SEATS', value, 0)), 0)
+    filters: ["variable IN ('PASSENGERS_TRANSPORTED', 'AVAILABLE_SEATS')", "service_class = 'Scheduled Passenger/Cargo Service'"]
+    unit: fraction
+    additivity: Ratio; recompute from the sums for each grouping.
+    description: Share of seats filled.
+  - name: departures
+    entity: segment
+    expression: SUM(value)
+    filters: ["variable = 'DEPARTURES_PERFORMED'"]
+    unit: flights
+    additivity: Additive.
+    description: Flights flown.
+  - name: freight_pounds
+    entity: segment
+    expression: SUM(value)
+    filters: ["variable = 'FREIGHT_TRANSPORTED'"]
+    unit: pounds
+    additivity: Additive.
+    description: Freight carried.
+
+verified_queries:
+  - question: How many passengers flew on US flights each month in 2026?
+    sql: |
+      SELECT date AS month, SUM(value) AS passengers
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_TRANSPORTATION_TIMESERIES
+      WHERE variable = 'PASSENGERS_TRANSPORTED' AND date >= '2026-01-01'
+      GROUP BY date
+      ORDER BY date
+  - question: Which airports had the most departing passengers in 2025?
+    sql: |
+      SELECT a.airport_alpha_code, MAX(a.airport_name) AS airport_name, SUM(s.value) AS departing_passengers
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_TRANSPORTATION_TIMESERIES s
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AIRPORT_INDEX a ON a.airport_id = s.origin_airport_id
+      WHERE s.variable = 'PASSENGERS_TRANSPORTED' AND s.date BETWEEN '2025-01-01' AND '2025-12-31'
+      GROUP BY a.airport_alpha_code
+      ORDER BY departing_passengers DESC
+      LIMIT 10
+  - question: Which airlines carried the most passengers in 2025, and what were their load factors?
+    sql: |
+      SELECT c.carrier_name,
+             SUM(IFF(s.variable = 'PASSENGERS_TRANSPORTED', s.value, 0)) AS passengers,
+             SUM(IFF(s.variable = 'PASSENGERS_TRANSPORTED', s.value, 0))
+               / NULLIF(SUM(IFF(s.variable = 'AVAILABLE_SEATS', s.value, 0)), 0) AS load_factor
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_TRANSPORTATION_TIMESERIES s
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AIRCRAFT_CARRIER_INDEX c ON c.aircraft_carrier_id = s.aircraft_carrier_id
+      WHERE s.variable IN ('PASSENGERS_TRANSPORTED', 'AVAILABLE_SEATS')
+        AND s.service_class = 'Scheduled Passenger/Cargo Service'
+        AND s.date BETWEEN '2025-01-01' AND '2025-12-31'
+      GROUP BY c.carrier_name
+      ORDER BY passengers DESC
+      LIMIT 10
+  - question: Which airlines fly the most passengers from Atlanta to New York JFK, by month in 2026?
+    sql: |
+      SELECT s.date AS month, c.carrier_name, SUM(s.value) AS passengers
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_TRANSPORTATION_TIMESERIES s
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AIRPORT_INDEX o ON o.airport_id = s.origin_airport_id
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AIRPORT_INDEX d ON d.airport_id = s.destination_airport_id
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AIRCRAFT_CARRIER_INDEX c ON c.aircraft_carrier_id = s.aircraft_carrier_id
+      WHERE o.airport_alpha_code = 'ATL' AND d.airport_alpha_code = 'JFK'
+        AND s.variable = 'PASSENGERS_TRANSPORTED' AND s.date >= '2026-01-01'
+      GROUP BY s.date, c.carrier_name
+      ORDER BY s.date, passengers DESC
+  - question: Which US airports handled the most outbound air freight in 2025?
+    sql: |
+      SELECT a.airport_alpha_code, MAX(a.airport_city_name) AS city, SUM(s.value) / 2000 AS freight_short_tons
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_TRANSPORTATION_TIMESERIES s
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AIRPORT_INDEX a ON a.airport_id = s.origin_airport_id
+      WHERE s.variable = 'FREIGHT_TRANSPORTED' AND a.country_geo_id = 'country/USA'
+        AND s.date BETWEEN '2025-01-01' AND '2025-12-31'
+      GROUP BY a.airport_alpha_code
+      ORDER BY freight_short_tons DESC
+      LIMIT 10

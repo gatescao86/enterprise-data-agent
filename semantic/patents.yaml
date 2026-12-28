@@ -1,0 +1,195 @@
+domain: patents
+description: >
+  US patents and published patent applications from the USPTO: 17.6M
+  documents (grants since 1976, applications since 2005, to 2026-09) with
+  title, type, filing and publication dates, claims and CPC technology
+  class; inventors, applicants and assignees (companies, governments,
+  individuals); and full text (abstract, claims, description).
+synonyms: [patents, patent applications, patent grants, USPTO, inventors, assignees, intellectual property, IP, innovation, R&D, CPC, technology class, design patents, patent filings, prior art]
+
+# Conventions:
+# - patent_id is the number without prefix ('12730594' for a grant,
+#   '20260256560' for an application); patent_extended_id adds country and
+#   kind code ('US12730594B2', 'US20260256560A1').
+# - Count grants with patent_status = 'Patent Grant' by
+#   document_publication_date (the grant date for grants). A granted
+#   invention usually also has an earlier application row, so don't add
+#   grants and applications together as "patents".
+# - Company names are not standardized: IBM appears as 'INTERNATIONAL
+#   BUSINESS MACHINES CORPORATION', '... CORP.', and with typos. Match
+#   assignees with ILIKE on a distinctive prefix and say counts are
+#   approximate.
+
+entities:
+  - name: patent
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_PATENT_INDEX
+    primary_key: patent_id
+    description: >
+      17,649,355 documents: utility grants 8.8M, utility applications 7.9M,
+      design grants 0.9M, plant, reissue and statutory invention
+      registrations. About 770-800k published a year. number_of_claims is
+      null for applications. CPC descriptions are given at five levels
+      (section, class, subclass, group, subgroup) for the first CPC code
+      only. patent_raw_text and patent_raw_json are large; don't select them.
+  - name: contributor
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_CONTRIBUTOR_INDEX
+    primary_key: contributor_id
+    description: 15.6M inventors, applicants and assignees (14.0M individuals, 1.5M organizations) with country, state and city as of one filing.
+  - name: patent_contributor
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_PATENT_CONTRIBUTOR_RELATIONSHIPS
+    primary_key: null # one row per patent, contributor and role
+    description: >
+      92.4M links between patents and contributors with the role
+      (contribution_type): Inventor, Applicant-Inventor, Applicant, or
+      Assignee by kind (US or foreign company, government, individual).
+  - name: patent_text
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_PATENT_TEXT_ATTRIBUTES
+    primary_key: [patent_id, variable]
+    description: >
+      91.5M text sections: Abstract, Claims, Full Text, Detailed Description,
+      Brief Description of Drawings, Summary of Invention, Government
+      Interest, Federal Research Statement and others. Filter on patent_id
+      first; full-text search across all patents is slow.
+  - name: patent_relationship
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_PATENT_RELATIONSHIPS
+    primary_key: null
+    description: 5.2M links of type 'Associated Application' between a patent and a related application.
+
+relationships:
+  - from: patent_contributor.patent_id
+    to: patent.patent_id
+    type: many_to_one
+  - from: patent_contributor.contributor_id
+    to: contributor.contributor_id
+    type: many_to_one
+  - from: patent_text.patent_id
+    to: patent.patent_id
+    type: many_to_one
+  - from: patent_relationship.patent_id
+    to: patent.patent_id
+    type: many_to_one
+
+dimensions:
+  - name: patent_status
+    entity: patent
+    column: patent_status
+    values:
+      Patent Grant: Issued patent.
+      Patent Application: Published application (pre-grant publication).
+  - name: patent_type
+    entity: patent
+    column: patent_type
+    values:
+      Utility: Inventions (most patents).
+      Design: Ornamental designs.
+      Plant: New plant varieties.
+      Reissue: Corrected reissued patents.
+      Statutory Invention Registration: Discontinued in 2013 (last 2018).
+  - name: publication_date
+    entity: patent
+    column: document_publication_date
+    type: date
+    description: Grant date for grants; publication date for applications.
+  - name: application_date
+    entity: patent
+    column: application_date
+    type: date
+  - name: cpc_section
+    entity: patent
+    column: cpc_section_description
+    description: >
+      Top CPC level, in capitals: 'HUMAN NECESSITIES', 'PERFORMING
+      OPERATIONS; TRANSPORTING', 'CHEMISTRY; METALLURGY', 'TEXTILES; PAPER',
+      'FIXED CONSTRUCTIONS', 'MECHANICAL ENGINEERING; LIGHTING; HEATING;
+      WEAPONS; BLASTING', 'PHYSICS', 'ELECTRICITY'.
+  - name: cpc_class
+    entity: patent
+    column: cpc_class_description
+    description: >
+      Second level, e.g. 'MEDICAL OR VETERINARY SCIENCE; HYGIENE'. Some names
+      changed between CPC editions and both spellings occur ('COMPUTING OR
+      CALCULATING; COUNTING' and 'COMPUTING; CALCULATING OR COUNTING'), so
+      match with ILIKE. 8% of recent grants have no CPC description.
+  - name: contribution_type
+    entity: patent_contributor
+    column: contribution_type
+    description: >
+      Inventor, Applicant-Inventor, Applicant, and Assignee kinds: 'Assignee -
+      United States Company Or Corporation', 'Assignee - Foreign Company Or
+      Corporation', 'Assignee - United States Government', 'Assignee - Foreign
+      Government', 'Assignee - United States Individual', and others. Use
+      ILIKE 'Assignee%' for owners.
+  - name: contributor_type
+    entity: contributor
+    column: contributor_type
+    values:
+      Individual: A person.
+      Organization: A company, university or government.
+  - name: contributor_country
+    entity: contributor
+    column: country
+    description: Two-letter country code ('US', 'JP', 'KR').
+
+metrics:
+  - name: grant_count
+    entity: patent
+    expression: COUNT(*)
+    filters: ["patent_status = 'Patent Grant'"]
+    unit: patents
+    additivity: Additive across years and classes.
+    description: Patents granted.
+  - name: application_count
+    entity: patent
+    expression: COUNT(*)
+    filters: ["patent_status = 'Patent Application'"]
+    unit: applications
+    additivity: Additive.
+    description: Applications published.
+
+verified_queries:
+  - question: How many patents were granted each year since 2015, by type?
+    sql: |
+      SELECT YEAR(document_publication_date) AS year, patent_type, COUNT(*) AS grants
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_PATENT_INDEX
+      WHERE patent_status = 'Patent Grant' AND document_publication_date >= '2015-01-01'
+      GROUP BY year, patent_type
+      ORDER BY year, grants DESC
+  - question: Which organizations were assigned the most US patents granted in 2025?
+    sql: |
+      SELECT c.contributor_name, COUNT(DISTINCT p.patent_id) AS grants
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_PATENT_INDEX p
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_PATENT_CONTRIBUTOR_RELATIONSHIPS r ON r.patent_id = p.patent_id
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_CONTRIBUTOR_INDEX c ON c.contributor_id = r.contributor_id
+      WHERE p.patent_status = 'Patent Grant'
+        AND p.document_publication_date BETWEEN '2025-01-01' AND '2025-12-31'
+        AND r.contribution_type ILIKE 'Assignee%' AND c.contributor_type = 'Organization'
+      GROUP BY c.contributor_name
+      ORDER BY grants DESC
+      LIMIT 15
+  - question: Which technology areas got the most utility patents in 2025?
+    sql: |
+      SELECT cpc_section_description, cpc_class_description, COUNT(*) AS grants
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_PATENT_INDEX
+      WHERE patent_status = 'Patent Grant' AND patent_type = 'Utility'
+        AND document_publication_date BETWEEN '2025-01-01' AND '2025-12-31'
+      GROUP BY cpc_section_description, cpc_class_description
+      ORDER BY grants DESC
+      LIMIT 10
+  - question: How many patents has IBM been granted each year since 2018?
+    sql: |
+      SELECT YEAR(p.document_publication_date) AS year, COUNT(DISTINCT p.patent_id) AS grants
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_PATENT_INDEX p
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_PATENT_CONTRIBUTOR_RELATIONSHIPS r ON r.patent_id = p.patent_id
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_CONTRIBUTOR_INDEX c ON c.contributor_id = r.contributor_id
+      WHERE p.patent_status = 'Patent Grant' AND p.document_publication_date >= '2018-01-01'
+        AND r.contribution_type ILIKE 'Assignee%'
+        AND c.contributor_name ILIKE 'INTERNATIONAL BUSINESS MACHINES%'
+      GROUP BY year
+      ORDER BY year
+  - question: Show the abstract of patent US12730594B2.
+    sql: |
+      SELECT p.patent_extended_id, p.invention_title, p.document_publication_date, t.value AS abstract
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_PATENT_INDEX p
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_PATENT_TEXT_ATTRIBUTES t
+        ON t.patent_id = p.patent_id AND t.variable = 'Abstract'
+      WHERE p.patent_id = '12730594'

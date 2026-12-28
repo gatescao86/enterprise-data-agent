@@ -1,0 +1,195 @@
+domain: public_finance
+description: >
+  US federal finances and income tax statistics: Treasury daily par yield
+  curve rates, total public debt outstanding (daily since 1993), average
+  interest rates on federal debt, daily tax and non-tax collections, savings
+  bonds and TreasuryDirect activity; and IRS Statistics of Income on
+  individual tax returns (number of returns, adjusted gross income, wages,
+  taxes, credits) by state and ZIP code and income bracket, tax years 2011 to 2023.
+synonyms: [Treasury, yield curve, treasury yields, national debt, federal debt, debt held by the public, interest on debt, tax collections, savings bonds, IRS, tax returns, adjusted gross income, AGI, income by ZIP code, income brackets, earned income credit]
+
+entities:
+  # ---- US Treasury ----
+  - name: treasury_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_TREASURY_ATTRIBUTES
+    primary_key: variable
+    description: >
+      455 series. measure groups them: Treasury Par Yield Curve Rate (14,
+      daily), Average Interest Rate (22, monthly), Average Par Yields (HQM
+      corporate bond curve, 4), Total Public Debt Outstanding / Debt Held by
+      the Public / Intragovernmental Holdings (daily), Net Collections Amount
+      (29 daily tax and non-tax deposit channels; codes are 3-digit numbers
+      like '313'), and many savings bond and TreasuryDirect counts and amounts.
+  - name: treasury_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_TREASURY_TIMESERIES
+    primary_key: [variable, date]
+    description: >
+      279,104 rows, [variable, date] unique, all geo_id 'country/USA', 1984 to
+      2026-09-22. SCALES DIFFER: par yield curve rates are PERCENT NUMBERS
+      (10-year 4.96), while average interest rates and HQM corporate yields
+      are FRACTIONS (0.0349). Debt and collections are USD. Daily series have
+      rows only on business days.
+
+  # ---- IRS individual income (Statistics of Income) ----
+  - name: irs_income_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_INDIVIDUAL_INCOME_ATTRIBUTES
+    primary_key: variable
+    description: >
+      1,267 series: about 181 return items (number of returns, AGI, salaries,
+      dividends, business income, deductions, taxes, credits, refunds), each
+      for 7 AGI brackets (income_bracket 'Total', '$1 under $25,000', ...,
+      '$200,000 or more'). Codes spell out the item and bracket:
+      'Adjusted_gross_income_(AGI),_AGI_bin:_Total'. Items come as a count of
+      returns ('- Number of returns') and an amount ('- Amount', USD).
+  - name: irs_income_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_INDIVIDUAL_INCOME_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      330M rows, one per place, item and tax year (dates are Dec 31, 2011 to
+      2023). geo_id is a state ('geoId/13') or a ZIP ('zip/30305'); there is
+      no national row, so sum states. Amounts are whole US dollars (Georgia
+      AGI 2023 = 413.5 billion). suppressed is TRUE where the IRS withheld a
+      small-count cell.
+
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: State and ZIP names for geo_ids.
+
+relationships:
+  - from: treasury_timeseries.variable
+    to: treasury_attributes.variable
+    type: many_to_one
+  - from: irs_income_timeseries.variable
+    to: irs_income_attributes.variable
+    type: many_to_one
+  - from: irs_income_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+
+dimensions:
+  - name: treasury_variable
+    entity: treasury_timeseries
+    column: variable
+    description: Headline Treasury series.
+    values:
+      treasury_par_yield_curve_rate_10_yr_maturity: 10-year Treasury par yield, daily (percent number). Swap 10_yr for 1_mo, 2_mo, 3_mo, 4_mo, 6_mo, 1_yr, 2_yr, 3_yr, 5_yr, 7_yr, 20_yr, 30_yr. 15_mo is the 1.5-MONTH bill, not 15 months.
+      treasury_par_yield_curve_rate_2_yr_maturity: 2-year Treasury par yield, daily (percent number).
+      Total_Public_Debt_Outstanding: Total public debt outstanding, daily (USD; 40.1 trillion on 2026-09-22).
+      Federal_Debt_Held_by_the_Public: Debt held by the public, daily (USD).
+      Intragovernmental_Debt_Holdings: Debt held by government accounts, daily (USD).
+      interest_bearing_debt_security_total_interest_bearing_debt_average_interest_rate: Average interest rate on all interest-bearing debt, monthly (fraction).
+      marketable_security_treasury_bills_average_interest_rate: Average interest rate on Treasury bills, monthly (fraction).
+      high_quality_market_hqm_corporate_bond_yield_curve_10-yr_maturity_average_par_yields: High-quality corporate bond 10-year par yield, monthly (fraction).
+      "313": IRS tax collections, fully electronic (internet), daily (USD). Tax codes start with 3, IRS non-tax with 2, other non-tax with 1.
+  - name: treasury_measure
+    entity: treasury_attributes
+    column: measure
+    description: Topic, e.g. 'Treasury Par Yield Curve Rate', 'Average Interest Rate', 'Net Collections Amount', 'Savings Bonds Outstanding'.
+  - name: tax_category
+    entity: treasury_attributes
+    column: tax_category
+    values:
+      IRS Tax: Tax collections deposited by the IRS.
+      IRS Non-Tax: Non-tax IRS collections.
+      Non-Tax: Other non-tax collections.
+  - name: irs_income_variable
+    entity: irs_income_timeseries
+    column: variable
+    description: Headline IRS items (all-bracket totals). Replace 'Total' with a bracket for distribution questions.
+    values:
+      "Number_of_returns,_AGI_bin:_Total": Individual income tax returns filed (count).
+      "Number_of_individuals,_AGI_bin:_Total": People on returns (filers plus dependents).
+      "Adjusted_gross_income_(AGI),_AGI_bin:_Total": Total adjusted gross income (USD).
+      "Salaries_and_wages_in_AGI_-_Amount,_AGI_bin:_Total": Salaries and wages (USD).
+      "Income_tax_after_credits_-_Amount,_AGI_bin:_Total": Income tax after credits (USD).
+      "Earned_income_credit_-_Amount,_AGI_bin:_Total": Earned income tax credit (USD).
+  - name: income_bracket
+    entity: irs_income_attributes
+    column: income_bracket
+    values:
+      Total: All returns.
+      $1 under $25,000: AGI between $1 and $25,000.
+      $25,000 under $50,000: AGI $25,000 to $50,000.
+      $50,000 under $75,000: AGI $50,000 to $75,000.
+      $75,000 under $100,000: AGI $75,000 to $100,000.
+      $100,000 under $200,000: AGI $100,000 to $200,000.
+      $200,000 or more: AGI of $200,000 or more.
+  - name: tax_year
+    entity: irs_income_timeseries
+    column: date
+    type: date
+    description: Dec 31 of the tax year, 2011 to 2023.
+  - name: place
+    entity: geography
+    column: geo_name
+    description: State name or ZIP code.
+
+metrics:
+  - name: adjusted_gross_income
+    entity: irs_income_timeseries
+    expression: SUM(value)
+    filters: ["variable = 'Adjusted_gross_income_(AGI),_AGI_bin:_Total'"]
+    unit: USD
+    additivity: Sums across ZIPs or across states for one year. Never add ZIPs to states, never sum years.
+    description: Total adjusted gross income reported on individual returns.
+  - name: average_agi_per_return
+    entity: irs_income_timeseries
+    expression: >
+      SUM(IFF(variable = 'Adjusted_gross_income_(AGI),_AGI_bin:_Total', value, 0))
+      / NULLIF(SUM(IFF(variable = 'Number_of_returns,_AGI_bin:_Total', value, 0)), 0)
+    unit: USD per return
+    additivity: A ratio. Compute it for each place and year from the two sums.
+    description: Average AGI per return, a proxy for local income.
+  - name: total_public_debt
+    entity: treasury_timeseries
+    expression: MAX_BY(value, date)
+    filters: ["variable = 'Total_Public_Debt_Outstanding'"]
+    unit: USD
+    additivity: A stock. Take the latest value in a period; never sum days.
+    description: Total federal debt outstanding.
+
+verified_queries:
+  - question: What does the Treasury yield curve look like today?
+    sql: |
+      SELECT REPLACE(REPLACE(variable, 'treasury_par_yield_curve_rate_', ''), '_maturity', '') AS maturity,
+             value AS yield_pct
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_TREASURY_TIMESERIES
+      WHERE variable LIKE 'treasury_par_yield_curve_rate_%'
+        AND date = (SELECT MAX(date) FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_TREASURY_TIMESERIES
+                    WHERE variable = 'treasury_par_yield_curve_rate_10_yr_maturity')
+      ORDER BY yield_pct
+  - question: How has total federal debt grown at each year end since 2020?
+    sql: |
+      SELECT YEAR(date) AS year, MAX_BY(value, date) AS total_public_debt_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_TREASURY_TIMESERIES
+      WHERE variable = 'Total_Public_Debt_Outstanding' AND date >= '2020-01-01'
+      GROUP BY year
+      ORDER BY year
+  - question: What is the average interest rate the government pays on its debt, by month this year?
+    sql: |
+      SELECT date, value AS avg_interest_rate
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_TREASURY_TIMESERIES
+      WHERE variable = 'interest_bearing_debt_security_total_interest_bearing_debt_average_interest_rate'
+        AND date >= '2026-01-01'
+      ORDER BY date
+  - question: Which states had the highest average AGI per tax return in 2023?
+    sql: |
+      SELECT g.geo_name AS state,
+             SUM(IFF(t.variable = 'Adjusted_gross_income_(AGI),_AGI_bin:_Total', t.value, 0))
+               / NULLIF(SUM(IFF(t.variable = 'Number_of_returns,_AGI_bin:_Total', t.value, 0)), 0) AS avg_agi_per_return
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_INDIVIDUAL_INCOME_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable IN ('Adjusted_gross_income_(AGI),_AGI_bin:_Total', 'Number_of_returns,_AGI_bin:_Total')
+        AND t.date = '2023-12-31' AND g.level = 'State'
+      GROUP BY state
+      ORDER BY avg_agi_per_return DESC
+      LIMIT 10
+  - question: How are tax returns in ZIP 30305 spread across income brackets in 2023?
+    sql: |
+      SELECT a.income_bracket, t.value AS returns
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_INDIVIDUAL_INCOME_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_INDIVIDUAL_INCOME_ATTRIBUTES a ON a.variable = t.variable
+      WHERE t.geo_id = 'zip/30305' AND t.date = '2023-12-31'
+        AND t.variable LIKE 'Number_of_returns,_AGI_bin:%'
+      ORDER BY returns DESC

@@ -1,0 +1,183 @@
+domain: crime
+description: >
+  US crime: FBI annual counts of violent and property crime for the nation and
+  every state (1979 to 2025), and police incident records from six cities
+  (Chicago, New York, Los Angeles, Houston, San Francisco, Seattle) with daily
+  counts by ZIP code and offense category (2010 to 2026-09).
+synonyms: [crime, crime rate, violent crime, property crime, homicide, murder, robbery, burglary, theft, assault, FBI, UCR, police incidents, Chicago crime, NYPD, public safety]
+
+entities:
+  - name: fbi_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FBI_CRIME_ATTRIBUTES
+    primary_key: variable
+    description: Ten rows, one per offense. All are listed under fbi_offense below.
+  - name: fbi_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FBI_CRIME_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      22,168 rows: annual incident counts (dates are Dec 31) for 'country/USA'
+      and 51 states ('geoId/06' = California). THE NATIONAL ROW IS MISSING FOR
+      2017-2020; for those years sum the 51 states. Counts only, so divide by
+      population (demographics domain) for rates. 2025 counts are lower
+      across the board (homicide 14,085 vs 17,206 in 2024).
+  - name: city_incident
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.URBAN_CRIME_INCIDENT_LOG
+    primary_key: null # incident_id repeats: offense-level systems give one row per offense
+    description: >
+      20.5M police records from Chicago, New York, Los Angeles, Houston, San
+      Francisco and Seattle, one row per incident (or per offense where
+      reporting_level = 'Offense', so 20.0M distinct incident_id). Each row
+      has the city, ZIP geo_id ('zip/60620'), date, a harmonized
+      offense_category and the city's original_description. San Francisco
+      starts 2018-01 and Houston 2018-07 (ends 2026-06); the others start
+      2010. CATEGORIES ARE NOT COMPARABLE ACROSS CITIES: New York's public
+      complaint data leaves out murders (only ~25 'Homicide' rows a year,
+      negligent homicides), and Seattle has 1-3 a year. Use FBI data for
+      homicide comparisons.
+  - name: city_crime_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.URBAN_CRIME_ATTRIBUTES
+    primary_key: variable
+    description: 26 daily-count variables, one per offense category plus all incidents.
+  - name: city_crime_daily
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.URBAN_CRIME_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      13.0M rows: daily incident counts per ZIP and offense, built from
+      city_incident (totals match). Days with no incidents have no row (the
+      minimum value is 1), so count days carefully and average over the
+      calendar, not over rows.
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: State and ZIP names for geo_ids.
+
+relationships:
+  - from: fbi_timeseries.variable
+    to: fbi_attributes.variable
+    type: many_to_one
+  - from: city_crime_daily.variable
+    to: city_crime_attributes.variable
+    type: many_to_one
+  - from: fbi_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: city_incident.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: city_crime_daily.geo_id
+    to: geography.geo_id
+    type: many_to_one
+
+dimensions:
+  - name: fbi_offense
+    entity: fbi_timeseries
+    column: variable
+    description: FBI offense. Violent crime and property crime are totals of the rows below them.
+    values:
+      annual_count_of_incidents_violent_crime: Violent crime total (homicide + rape + robbery + aggravated assault).
+      annual_count_of_incidents_homicide: Murder and non-negligent manslaughter.
+      annual_count_of_incidents_rape_revised: Rape, revised definition (from 2013).
+      annual_count_of_incidents_rape_legacy: Rape, legacy definition (before 2017).
+      annual_count_of_incidents_robbery: Robbery.
+      annual_count_of_incidents_aggravated_assault: Aggravated assault.
+      annual_count_of_incidents_property_crime: Property crime total (burglary + larceny + motor vehicle theft).
+      annual_count_of_incidents_burglary: Burglary.
+      annual_count_of_incidents_larceny: Larceny-theft.
+      annual_count_of_incidents_motor_vehicle_theft: Motor vehicle theft.
+  - name: fbi_year
+    entity: fbi_timeseries
+    column: date
+    type: date
+    description: Dec 31 of the year, 1979 to 2025.
+  - name: city
+    entity: city_incident
+    column: city
+    values:
+      Chicago: 2010 onward, Illinois UCR codes.
+      New York: 2010 onward, NY State Penal Law; excludes murders.
+      Los Angeles: 2010 onward.
+      Houston: 2018-07 to 2026-06, NIBRS offense-level rows.
+      San Francisco: 2018 onward, offense-level rows.
+      Seattle: 2010 onward.
+  - name: offense_category
+    entity: city_incident
+    column: offense_category
+    description: >
+      Harmonized category. Largest: Theft (5.3M), Battery Or Assault (3.8M),
+      Other Offense, Criminal Damage, Burglary, Motor Vehicle Theft, Deceptive
+      Practice, Narcotics, Robbery. Also Weapons Violation, Sex Offense,
+      Homicide, Arson, DUI and others.
+  - name: original_description
+    entity: city_incident
+    column: original_description
+    description: The city's own offense text, e.g. 'grand larceny'. Use ILIKE.
+  - name: incident_date
+    entity: city_incident
+    column: date
+    type: date
+  - name: incident_zip
+    entity: city_incident
+    column: geo_id
+    description: ZIP code as a geo_id ('zip/60620').
+  - name: city_offense_variable
+    entity: city_crime_daily
+    column: variable
+    description: Daily count variable, 'Daily_count_of_incidents__<category>', e.g. Daily_count_of_incidents__theft or Daily_count_of_incidents__all_incidents.
+
+metrics:
+  - name: fbi_incidents
+    entity: fbi_timeseries
+    expression: SUM(value)
+    unit: incidents
+    additivity: Sums across states (not with the country/USA row) and across years. Never add a total (violent, property) to its parts.
+    description: Reported incidents for the chosen offense.
+  - name: city_incidents
+    entity: city_incident
+    expression: COUNT(*)
+    unit: records
+    additivity: Sums across ZIPs, days and categories within one city.
+    description: Police records. Compare a city with itself over time, not with other cities.
+
+verified_queries:
+  - question: How have violent crime and homicides in the US changed since 2021?
+    sql: |
+      SELECT YEAR(date) AS year,
+             SUM(IFF(variable = 'annual_count_of_incidents_violent_crime', value, 0)) AS violent_crime,
+             SUM(IFF(variable = 'annual_count_of_incidents_homicide', value, 0)) AS homicides
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FBI_CRIME_TIMESERIES
+      WHERE geo_id = 'country/USA' AND date >= '2021-01-01'
+      GROUP BY year
+      ORDER BY year
+  - question: Which states reported the most violent crime in 2025?
+    sql: |
+      SELECT g.geo_name AS state, t.value AS violent_crime
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FBI_CRIME_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'annual_count_of_incidents_violent_crime'
+        AND t.date = '2025-12-31' AND g.level = 'State'
+      ORDER BY violent_crime DESC
+      LIMIT 10
+  - question: What were US homicides in 2017-2020, when the national row is missing?
+    sql: |
+      SELECT YEAR(date) AS year, SUM(value) AS homicides, COUNT(*) AS states
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FBI_CRIME_TIMESERIES
+      WHERE variable = 'annual_count_of_incidents_homicide'
+        AND geo_id <> 'country/USA'
+        AND date BETWEEN '2017-01-01' AND '2020-12-31'
+      GROUP BY year
+      ORDER BY year
+  - question: Which Chicago ZIP codes had the most reported incidents in 2025?
+    sql: |
+      SELECT geo_id AS zip, COUNT(*) AS incidents
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.URBAN_CRIME_INCIDENT_LOG
+      WHERE city = 'Chicago' AND date BETWEEN '2025-01-01' AND '2025-12-31'
+      GROUP BY zip
+      ORDER BY incidents DESC
+      LIMIT 10
+  - question: How many motor vehicle thefts did each city record per month in 2026?
+    sql: |
+      SELECT city, DATE_TRUNC('month', date) AS month, COUNT(*) AS vehicle_thefts
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.URBAN_CRIME_INCIDENT_LOG
+      WHERE offense_category = 'Motor Vehicle Theft' AND date >= '2026-01-01'
+      GROUP BY city, month
+      ORDER BY city, month

@@ -1,0 +1,230 @@
+domain: employee_benefit_plans
+description: >
+  US employer retirement and welfare benefit plans from Department of Labor
+  Form 5500 filings (2.2M filings, 2010 to 2026-09): plan sponsors, plan
+  financials (assets, contributions, benefits paid, fees), defined-benefit
+  pension funding (Schedule SB), insurance policies with carriers and
+  broker commissions (Schedule A), and service providers and their fees
+  (Schedule C).
+synonyms: [Form 5500, ERISA, employee benefits, retirement plans, 401(k), pension plans, defined benefit, pension funding, funded status, health plans, welfare plans, group insurance, insurance brokers, broker commissions, recordkeeping fees, plan sponsors, plan assets]
+
+# Conventions:
+# - ack_id identifies one filing; a sponsor (sponsor_ein) files one per plan
+#   (plan_number, e.g. '001') per plan year.
+# - Schedule H (large plans' financials) stores date as TEXT 'YYYY-MM-DD',
+#   the plan year end; most plans end on 'YYYY-12-31'.
+# - The newest plan year is incomplete: plans file up to 9.5 months after
+#   year end (2025 has 76k filings vs ~120k for earlier years).
+# - Dollar fields typed by filers contain absurd values (broker commissions
+#   of 5.6e14). Rank or use medians, or cap values, before summing across
+#   filings.
+
+entities:
+  - name: filing
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_FILING_INDEX
+    primary_key: ack_id
+    description: >
+      2,234,723 Form 5500 filings (the large-plan form; small plans' 5500-SF
+      is not included): sponsor EIN, name, NAICS, address and geo_ids,
+      reporting period, filing date and amended flag. About 120-130k filings a
+      plan year.
+  - name: financials
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_SCHEDULE_H_TIMESERIES
+    primary_key: [ack_id, variable]
+    description: >
+      113.5M values from Schedule H for 1.8M filings: balance sheet (BOY and
+      EOY), income, expenses and compliance questions, keyed by ack_id,
+      sponsor_ein and plan_number. Welfare plans that are unfunded can show
+      negative or tiny net assets.
+  - name: financials_variable
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_SCHEDULE_H_ATTRIBUTES
+    primary_key: variable
+    description: The 146 Schedule H variables with names like 'Assets | General investments | ...'.
+  - name: pension_funding
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_SCHEDULE_SB_TIMESERIES
+    primary_key: null # not checked
+    description: >
+      55.4M values from Schedule SB (single-employer defined-benefit plans) for
+      757k filings: funding target, funding target attainment percent,
+      interest rates and participant counts by age and service. date is the
+      valuation date and includes junk years (1000-09-14); join to the filing
+      for the plan year instead. Only about 1,300-3,000 plans a year report
+      sb_fndng_tgt_prcnt, so treat medians as indicative.
+  - name: pension_funding_variable
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_SCHEDULE_SB_ATTRIBUTES
+    primary_key: variable
+    description: 421 Schedule SB variables with the form line they come from.
+  - name: insurance_policy
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_POLICY_INDEX
+    primary_key: insurance_policy_id
+    description: >
+      5.4M insurance contracts (Schedule A): carrier name, NAIC code, persons
+      covered at year end, broker commissions and fees, and insurance_types
+      (ARRAY, e.g. ["Health Insurance", "Prescription Drug Insurance"]; null
+      for 1.0M). Use ARRAY_CONTAINS('Dental Insurance'::VARIANT, insurance_types).
+  - name: insurance_broker
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_BROKER_INDEX
+    primary_key: broker_id
+    description: 7.3M broker lines on insurance policies with commissions and fees paid. Amounts include gross errors.
+  - name: service_provider_compensation
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_SCHEDULE_C_PART1_ITEM2_INDEX
+    primary_key: service_provider_compensation_id
+    description: 12.6M service providers paid by plans (Schedule C), with service description, direct and indirect compensation.
+  - name: service_provider_eligible_indirect
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_SCHEDULE_C_PART1_ITEM1_INDEX
+    primary_key: service_provider_indirect_compensation_eligibility_id
+    description: 2.9M providers that received only eligible indirect compensation.
+  - name: service_provider_indirect
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_SCHEDULE_C_PART1_ITEM3_INDEX
+    primary_key: service_provider_indirect_compensation_id
+    description: 11.5M indirect compensation payments, with the payer.
+  - name: service_provider_noncompliance
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_SCHEDULE_C_PART2_INDEX
+    primary_key: service_provider_noncompliance_id
+    description: 53,648 providers that failed to give the plan administrator required information.
+  - name: service_provider_termination
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_SCHEDULE_C_PART3_INDEX
+    primary_key: service_provider_termination_id
+    description: 114,697 terminated accountants and actuaries, with the explanation.
+
+relationships:
+  - from: financials.ack_id
+    to: filing.ack_id
+    type: many_to_one
+  - from: financials.variable
+    to: financials_variable.variable
+    type: many_to_one
+  - from: pension_funding.ack_id
+    to: filing.ack_id
+    type: many_to_one
+  - from: pension_funding.variable
+    to: pension_funding_variable.variable
+    type: many_to_one
+  - from: insurance_policy.ack_id
+    to: filing.ack_id
+    type: many_to_one
+  - from: insurance_broker.insurance_policy_id
+    to: insurance_policy.insurance_policy_id
+    type: many_to_one
+  - from: service_provider_compensation.ack_id
+    to: filing.ack_id
+    type: many_to_one
+  - from: service_provider_eligible_indirect.ack_id
+    to: filing.ack_id
+    type: many_to_one
+  - from: service_provider_indirect.ack_id
+    to: filing.ack_id
+    type: many_to_one
+  - from: service_provider_noncompliance.ack_id
+    to: filing.ack_id
+    type: many_to_one
+  - from: service_provider_termination.ack_id
+    to: filing.ack_id
+    type: many_to_one
+
+dimensions:
+  - name: financials_item
+    entity: financials
+    column: variable
+    description: Main Schedule H items.
+    values:
+      NET_ASSETS_EOY_AMT: Net assets at year end (USD).
+      TOT_ASSETS_EOY_AMT: Total assets at year end.
+      TOT_CONTRIB_AMT: Total contributions received.
+      EMPLR_CONTRIB_INCOME_AMT: Employer contributions.
+      PARTICIPANT_CONTRIB_AMT: Participant contributions.
+      TOT_DISTRIB_BNFT_AMT: Benefits paid.
+      TOT_ADMIN_EXPENSES_AMT: Administrative expenses.
+      INVST_MGMT_FEES_AMT: Investment advisory and management fees.
+      NET_INCOME_AMT: Net income (loss).
+      EMPLR_SEC_EOY_AMT: Employer securities held at year end.
+  - name: plan_year_end
+    entity: financials
+    column: date
+    description: Plan year end as TEXT 'YYYY-MM-DD'.
+  - name: pension_funding_item
+    entity: pension_funding
+    column: variable
+    values:
+      sb_fndng_tgt_prcnt: Funding target attainment as a FRACTION (0.97 = 97% funded), despite the name.
+      sb_eff_int_rate_prcnt: Effective interest rate, also a fraction.
+      sb_tot_fndng_tgt_amt: Total funding target (liability, USD).
+      total_participants: Projected total participants.
+      active_participants: Projected active participants.
+      retired_participants: Retirees and beneficiaries.
+  - name: sponsor_naics
+    entity: filing
+    column: sponsor_naics_code
+    description: Sponsor's 6-digit NAICS as TEXT ('481000' air transportation).
+  - name: sponsor_state
+    entity: filing
+    column: sponsor_state
+  - name: insurance_carrier
+    entity: insurance_policy
+    column: insurance_carrier_name
+    description: Insurer, in capitals ('METROPOLITAN LIFE INSURANCE COMPANY').
+  - name: service_description
+    entity: service_provider_compensation
+    column: service_description
+    description: "'Recordkeeping fees', 'Investment management', 'Contract Administrator', 'Participant loan processing', ..."
+
+metrics:
+  - name: plan_net_assets
+    entity: financials
+    expression: SUM(value)
+    filters: ["variable = 'NET_ASSETS_EOY_AMT'"]
+    unit: USD
+    additivity: A stock; sum across plans for one plan year end, never across years.
+    description: Net assets of plans at year end.
+  - name: contributions
+    entity: financials
+    expression: SUM(value)
+    filters: ["variable = 'TOT_CONTRIB_AMT'"]
+    unit: USD
+    additivity: Additive for one plan year.
+    description: Contributions received.
+  - name: covered_persons
+    entity: insurance_policy
+    expression: SUM(employees_covered_eoy)
+    unit: persons
+    additivity: Double counts people covered by several policies.
+    description: Persons covered by insurance policies at year end.
+
+verified_queries:
+  - question: Which retirement plans had the largest net assets at the end of 2024?
+    sql: |
+      SELECT f.sponsor_name, h.plan_number, h.value AS net_assets_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_SCHEDULE_H_TIMESERIES h
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_FILING_INDEX f ON f.ack_id = h.ack_id
+      WHERE h.variable = 'NET_ASSETS_EOY_AMT' AND h.date = '2024-12-31'
+      ORDER BY net_assets_usd DESC
+      LIMIT 10
+  - question: What are Delta Air Lines' plans and their net assets and contributions by year?
+    sql: |
+      SELECT h.date AS plan_year_end, h.plan_number,
+             MAX(IFF(h.variable = 'NET_ASSETS_EOY_AMT', h.value, NULL)) AS net_assets,
+             MAX(IFF(h.variable = 'TOT_CONTRIB_AMT', h.value, NULL)) AS contributions
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_SCHEDULE_H_TIMESERIES h
+      WHERE h.sponsor_ein = '580218548' AND h.variable IN ('NET_ASSETS_EOY_AMT', 'TOT_CONTRIB_AMT')
+        AND h.date >= '2022-01-01'
+      GROUP BY h.date, h.plan_number
+      ORDER BY h.date DESC, net_assets DESC NULLS LAST
+  - question: Which insurers cover the most people on dental policies in Form 5500 filings for plan year 2024?
+    sql: |
+      SELECT p.insurance_carrier_name, COUNT(*) AS policies, SUM(p.employees_covered_eoy) AS persons_covered
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_POLICY_INDEX p
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_FILING_INDEX f ON f.ack_id = p.ack_id
+      WHERE ARRAY_CONTAINS('Dental Insurance'::VARIANT, p.insurance_types)
+        AND YEAR(f.reporting_period_end_date) = 2024
+      GROUP BY p.insurance_carrier_name
+      ORDER BY persons_covered DESC NULLS LAST
+      LIMIT 10
+  - question: What is the median funding target attainment percent of single-employer pension plans by plan year?
+    sql: |
+      SELECT YEAR(f.reporting_period_end_date) AS plan_year, COUNT(*) AS plans, MEDIAN(sb.value) AS median_funding_pct
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_SCHEDULE_SB_TIMESERIES sb
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_FILING_INDEX f ON f.ack_id = sb.ack_id
+      WHERE sb.variable = 'sb_fndng_tgt_prcnt'
+        AND f.reporting_period_end_date BETWEEN '2018-01-01' AND '2025-12-31'
+      GROUP BY plan_year
+      ORDER BY plan_year

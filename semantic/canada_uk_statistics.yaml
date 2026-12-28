@@ -1,0 +1,182 @@
+domain: canada_uk_statistics
+description: >
+  National statistics for Canada and the United Kingdom. Canada (Statistics
+  Canada and the Bank of Canada): labour force and unemployment, CPI, monthly
+  GDP by industry, household income and wealth, bank rate, retail prices,
+  housing starts, census profiles, by province and smaller areas (1914 to
+  2026-09). UK (ONS, Home Office, Ministry of Justice): weekly death
+  registrations, retail sales index, prison population, police recorded crime,
+  sexual offences and domestic abuse statistics (England and Wales), business
+  counts.
+synonyms: [Canada, Canadian, Statistics Canada, StatCan, Bank of Canada, provinces, Ontario, Quebec, United Kingdom, UK, Britain, England, Wales, ONS, weekly deaths, UK retail sales, prisons, crime in England]
+
+# Both sources are an attributes catalog (one row per series) plus a long
+# timeseries (geo_id, variable, date, value). Filter on the variable codes
+# listed below, or search variable_name with ILIKE.
+
+entities:
+  # ---- Canada ----
+  - name: canada_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.CANADA_STATCAN_ATTRIBUTES
+    primary_key: variable
+    description: >
+      6,063 series. report names the source table: 'Distributions of household
+      economic accounts...' (1,276), 'Income by economic family type and
+      source' (888), 'Gross Domestic Product' (747), 'Household income by
+      dwelling and family' (693), 'Labour force statistics' (459), 'Consumer
+      Price Index' (372), 'Industrial product price index', Bank of Canada
+      balance sheets and rates, retail prices, CMHC housing starts and census
+      profiles. Codes are the readable name with underscores
+      ('Consumer_Price_Index:_All-items'). Facets: seasonally_adjusted
+      (boolean), frequency (Monthly, Quarterly, Annual, Quinquennial, Weekly),
+      sex ('All Genders', 'Men+', 'Women+'), naics, statistic, discontinued.
+  - name: canada_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.CANADA_STATCAN_TIMESERIES
+    primary_key: null # not checked: 13.4M rows
+    description: >
+      13.4M rows through 2026-09-16. Rates are FRACTIONS (unemployment
+      2026-08 = 0.064, bank rate 0.025). Indexes are as published (CPI
+      2002 = 100). geo_id is 'country/CAN' for Canada and 'wikidataId/Q...'
+      for provinces (Ontario = wikidataId/Q1904, Quebec = wikidataId/Q176,
+      British Columbia = wikidataId/Q1974, Alberta = wikidataId/Q1951); join
+      geography for names. Census profiles go down to dissemination areas.
+
+  # ---- United Kingdom ----
+  - name: uk_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.UNITED_KINGDOM_ATTRIBUTES
+    primary_key: variable
+    description: >
+      4,432 series. measure groups them: Sexual Assault (799), Reported
+      Incidents (625), Domestic Abuse (604), Retail Sales (592), Prison
+      Population (299), weekly Deaths (175), Offenses, Police Recorded Crime,
+      UK Businesses, Population. source says where each comes from and, for
+      many crime and domestic abuse series, that it is a historical snapshot
+      no longer published (domestic abuse ends 2018). Still updated: weekly
+      deaths (to 2026-09), retail sales (to 2026-08), monthly prison
+      population (to 2026-08).
+  - name: uk_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.UNITED_KINGDOM_TIMESERIES
+    primary_key: null # not checked
+    description: >
+      2.0M rows, 1900 to 2026-09. geo_ids start with 'uk/' (uk/E92000001 =
+      England, uk/W92000004 = Wales, uk/E12000007 = London region,
+      uk/K03000001 = Great Britain) plus some 'country/' ids. Levels include
+      Country, CountryRegion, Region, PoliceForceArea and LocalAuthorityDistrict.
+
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: Names and levels for geo_ids (Canadian provinces have level 'State').
+
+relationships:
+  - from: canada_timeseries.variable
+    to: canada_attributes.variable
+    type: many_to_one
+  - from: uk_timeseries.variable
+    to: uk_attributes.variable
+    type: many_to_one
+  - from: canada_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: uk_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+
+dimensions:
+  - name: canada_indicator
+    entity: canada_timeseries
+    column: variable
+    description: Headline Canadian series (geo_id 'country/CAN' unless noted).
+    values:
+      "Labour_force_statistics:_Unemployment_rate,_Seasonally_adjusted,_All_Genders,_15_years_and_over": Unemployment rate, monthly, SA (fraction). Also by province.
+      "Consumer_Price_Index:_All-items": CPI, all items, monthly (2002 = 100; 169.8 in 2026-08).
+      "Consumer_Price_Index:_All-items_excluding_food_and_energy": CPI excluding food and energy (2002 = 100).
+      "GDP:_All_industries,_Chained_2017_CAD,_Seasonally_adjusted_at_annual_rates": Real GDP, monthly, SAAR, chained 2017 CAD.
+      Bank_rate: Bank of Canada bank rate, weekly (fraction).
+  - name: canada_report
+    entity: canada_attributes
+    column: report
+    description: Source table, e.g. 'Labour force statistics', 'Consumer Price Index', 'Gross Domestic Product'.
+  - name: canada_seasonally_adjusted
+    entity: canada_attributes
+    column: seasonally_adjusted
+    type: boolean
+  - name: uk_indicator
+    entity: uk_timeseries
+    column: variable
+    description: Headline UK series.
+    values:
+      weekly-deaths-age-sex_registrations_all_all-ages: Weekly death registrations, all ages. Rows for England, Wales and the nine English regions (no England-and-Wales total; add England and Wales).
+      retail-sales-index-all-businesses_all-retailing-including-automotive-fuel-all-businesses_monthly_chained-volume-of-retail-sales_seasonal-adjustment: Retail sales volume index, all retailing, monthly, SA (geo_id uk/K03000001, Great Britain).
+      retail-sales-index-all-businesses_all-retailing-including-automotive-fuel-all-businesses_monthly_value-of-retail-sales-at-current-prices_seasonal-adjustment: Retail sales value index at current prices, monthly, SA.
+  - name: uk_measure
+    entity: uk_attributes
+    column: measure
+    description: Topic, e.g. 'Deaths', 'Retail Sales', 'Prison Population', 'Police Recorded Crime', 'Sexual Assault', 'Domestic Abuse'.
+  - name: uk_source
+    entity: uk_attributes
+    column: source
+    description: Publisher and status; says 'historical snapshot ... no longer published' for discontinued series.
+  - name: place
+    entity: geography
+    column: geo_name
+    description: Province, region or area name, e.g. 'Ontario', 'London', 'Wales'.
+
+metrics:
+  - name: uk_weekly_deaths
+    entity: uk_timeseries
+    expression: SUM(value)
+    filters: ["variable = 'weekly-deaths-age-sex_registrations_all_all-ages'", "geo_id IN ('uk/E92000001', 'uk/W92000004')"]
+    unit: deaths
+    additivity: Sums across weeks and across England plus Wales. Never add regions to England (regions are inside England).
+    description: Death registrations in England and Wales.
+  - name: canada_unemployment_rate
+    entity: canada_timeseries
+    expression: AVG(value)
+    filters: ["variable = 'Labour_force_statistics:_Unemployment_rate,_Seasonally_adjusted,_All_Genders,_15_years_and_over'"]
+    unit: fraction
+    additivity: Not additive. Read one place and month at a time.
+    description: Seasonally adjusted unemployment rate, 15 and over.
+
+verified_queries:
+  - question: What is the unemployment rate in each Canadian province right now?
+    sql: |
+      SELECT g.geo_name AS place, t.date, t.value AS unemployment_rate
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.CANADA_STATCAN_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'Labour_force_statistics:_Unemployment_rate,_Seasonally_adjusted,_All_Genders,_15_years_and_over'
+        AND t.date = (SELECT MAX(date) FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.CANADA_STATCAN_TIMESERIES
+                      WHERE variable = 'Labour_force_statistics:_Unemployment_rate,_Seasonally_adjusted,_All_Genders,_15_years_and_over')
+      ORDER BY unemployment_rate DESC
+  - question: What has Canadian CPI inflation been over the last year?
+    sql: |
+      SELECT date, value AS cpi,
+             value / LAG(value, 12) OVER (ORDER BY date) - 1 AS inflation_yoy
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.CANADA_STATCAN_TIMESERIES
+      WHERE variable = 'Consumer_Price_Index:_All-items' AND geo_id = 'country/CAN'
+        AND date >= '2024-08-01'
+      QUALIFY date >= '2025-08-01'
+      ORDER BY date
+  - question: How has the Bank of Canada bank rate changed since 2024?
+    sql: |
+      SELECT DATE_TRUNC('month', date) AS month, MAX_BY(value, date) AS bank_rate
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.CANADA_STATCAN_TIMESERIES
+      WHERE variable = 'Bank_rate' AND date >= '2024-01-01'
+      GROUP BY month
+      ORDER BY month
+  - question: How many deaths were registered in England and Wales in each recent week?
+    sql: |
+      SELECT date AS week_ending, SUM(value) AS death_registrations
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.UNITED_KINGDOM_TIMESERIES
+      WHERE variable = 'weekly-deaths-age-sex_registrations_all_all-ages'
+        AND geo_id IN ('uk/E92000001', 'uk/W92000004')
+      GROUP BY date
+      ORDER BY date DESC
+      LIMIT 8
+  - question: How has the UK retail sales volume index moved over the last year?
+    sql: |
+      SELECT date, value AS retail_sales_volume_index
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.UNITED_KINGDOM_TIMESERIES
+      WHERE variable = 'retail-sales-index-all-businesses_all-retailing-including-automotive-fuel-all-businesses_monthly_chained-volume-of-retail-sales_seasonal-adjustment'
+        AND date >= '2025-08-01'
+      ORDER BY date

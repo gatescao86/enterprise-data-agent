@@ -1,0 +1,224 @@
+domain: geography
+description: >
+  The place directory every other domain joins to: names and levels for geo_ids
+  (country, state, county, metro area, city, ZIP, census tract), which places
+  contain or overlap which, place attributes such as postal codes and
+  boundaries, and 180M geocoded US street addresses.
+synonyms: [places, geo_id, locations, counties, metro areas, CBSA, MSA, ZIP codes, census tracts, address lookup]
+
+entities:
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: >
+      One row per place (573,310), geo_id unique. Resolve a place here first:
+      filter level, then geo_name, then join other domains on geo_id. Names
+      repeat (30 places called Springfield, 30 Washington Counties), so always
+      filter level and, for counties and cities, the state too. Never join two
+      tables on geo_name. iso_alpha2 holds the postal code on US state rows
+      (e.g. 'GA') and the ISO code on countries; iso_alpha3 the ISO-3 code.
+      41 County rows are consolidated or independent cities (e.g. Athens and
+      Augusta in Georgia, Virginia's independent cities) under a 7-digit place
+      geo_id, alongside the usual 5-digit county row (3,246), so count
+      counties with LENGTH(geo_id) = 11. Formats: 'country/USA', 'geoId/13' (Georgia, 2-digit state FIPS),
+      'geoId/13121' (Fulton County, 5-digit county FIPS), 'geoId/C12060'
+      (Atlanta metro, C + CBSA code), 'geoId/1304000' (Atlanta city, 7-digit
+      place FIPS), 'zip/30303', 'geoId/13121001100' (tract).
+  - name: geography_hierarchy
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_HIERARCHY
+    primary_key: [parent_geo_id, geo_id]
+    description: >
+      Child-to-parent pairs (387,680). A child has parents at several levels (a
+      tract has both its county and its state), so join geography on
+      parent_geo_id and filter the parent's level. County to state covers all
+      3,287 US counties. For county to metro area use geography_relationship.
+  - name: geography_relationship
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_RELATIONSHIPS
+    primary_key: null # one row per geo_id, related_geo_id and relationship_type
+    description: >
+      Pairs of places with relationship_type 'Contains' or 'Overlaps', with both
+      names and levels on the row (no join needed). Rows exist in both
+      directions. County to metro area (CBSA): each county belongs to at most
+      one CBSA (1,911 counties), but the link is typed Contains for 597 and
+      Overlaps for 1,314 (all 29 Atlanta counties are Overlaps), so accept both
+      types. ZIP to CBSA is Overlaps only and 2,505 ZIPs overlap more than one
+      CBSA; to list a metro's ZIPs, start from the CBSA and use Contains.
+      State Contains County (3,287) and City (50,821). ZIP to county is
+      Overlaps: 33,873 ZIPs, 8,627 of them in more than one county.
+  - name: geography_overlap
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_OVERLAPS
+    primary_key: [geo_id, overlaps_with]
+    description: >
+      Pairs of places that overlap in space (286,662 rows, each pair listed in
+      both directions): ZIP with tract, city and county only, and not
+      complete (ZIP 30303 lists its tracts but not Fulton County). Prefer
+      geography_relationship, which carries the same links and the levels.
+      No share of area is given.
+  - name: geography_characteristic
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_CHARACTERISTICS
+    primary_key: null # [geo_id, relationship_type] except a few fips_10_4_code rows
+    description: >
+      Place attributes as key-value pairs: relationship_type is the key, value
+      the attribute (TEXT). Keys: coordinates_geojson and coordinates_wkt
+      (boundaries, 212,537 places), fips_10_4_code (254), state_abbreviation
+      (69, e.g. 'GA'), fips_code (60). The GEOGRAPHY column holds a Snowflake
+      GEOGRAPHY for spatial functions such as ST_CONTAINS.
+  - name: address
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_ADDRESSES
+    primary_key: address_id
+    description: >
+      Geocoded US street addresses (180.7M, 53 states and territories) with
+      latitude and longitude and geo_ids for ZIP, city and state (id_zip,
+      id_city, id_state, id_country). Large: always filter on id_state or
+      id_zip. No county column; get it through geography_overlap or the ZIP.
+
+relationships:
+  - from: geography_hierarchy.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: geography_hierarchy.parent_geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: geography_relationship.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: geography_relationship.related_geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: geography_overlap.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: geography_overlap.overlaps_with
+    to: geography.geo_id
+    type: many_to_one
+  - from: geography_characteristic.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: address.id_zip
+    to: geography.geo_id
+    type: many_to_one
+  - from: address.id_city
+    to: geography.geo_id
+    type: many_to_one
+  - from: address.id_state
+    to: geography.geo_id
+    type: many_to_one
+
+dimensions:
+  - name: geo_level
+    entity: geography
+    column: level
+    description: >
+      Kind of place (32 values). Use these exact tokens: 'cbsa', 'zip' or
+      'metro' match nothing. The main ones, with row counts:
+    values:
+      Country: Countries (264), e.g. 'country/USA'.
+      State: US states, DC and territories (geoId/01 to geoId/78) plus 13 Canadian provinces (wikidataId/...). 69 rows.
+      County: US counties and equivalents (3,289, of which 3,246 have a 5-digit FIPS geo_id; see the geography entity).
+      CensusCoreBasedStatisticalArea: Metro and micro areas, CBSA (1,055), e.g. 'geoId/C12060'.
+      CensusMetropolitanDivision: Divisions of the largest metros (72).
+      City: Cities, towns and census-designated places (50,822).
+      CensusZipCodeTabulationArea: ZIP code areas, ZCTA (41,772), e.g. 'zip/30303'.
+      CensusTract: Census tracts (111,559).
+      CensusBlockGroup: Census block groups (291,818).
+      CensusRegion: The 4 US census regions.
+      CensusDivision: The 9 US census divisions.
+  - name: geo_name
+    entity: geography
+    column: geo_name
+    description: >
+      Place name, e.g. 'Georgia', 'Fulton County', 'Atlanta-Sandy
+      Springs-Roswell, GA' (metros carry their state codes), 'Atlanta', '30303'.
+  - name: postal_code
+    entity: geography
+    column: iso_alpha2
+    description: Two-letter code on State rows (e.g. 'GA') and ISO-2 on Country rows (e.g. 'US'). Use it to turn 'GA' into geoId/13.
+  - name: relationship_type
+    entity: geography_relationship
+    column: relationship_type
+    values:
+      Contains: related_geo_id lies inside geo_id.
+      Overlaps: The two places share area; neither contains the other.
+  - name: related_level
+    entity: geography_relationship
+    column: related_level
+    description: Level of the related place, same tokens as geo_level.
+  - name: characteristic_key
+    entity: geography_characteristic
+    column: relationship_type
+    values:
+      state_abbreviation: Postal code of a state.
+      fips_code: FIPS code.
+      fips_10_4_code: FIPS 10-4 country code.
+      coordinates_geojson: Boundary as GeoJSON text.
+      coordinates_wkt: Boundary as WKT text.
+  - name: address_state
+    entity: address
+    column: state
+    description: Postal code of the address's state (e.g. 'GA'). id_state holds the geo_id.
+  - name: address_city
+    entity: address
+    column: city
+  - name: address_zip
+    entity: address
+    column: zip
+    description: Five-digit ZIP as text. id_zip holds the geo_id ('zip/30303').
+
+metrics:
+  - name: place_count
+    entity: geography
+    expression: COUNT(*)
+    additivity: Count within one level. Never add counts across levels.
+    description: Number of places, e.g. counties in a state.
+  - name: address_count
+    entity: address
+    expression: COUNT(*)
+    additivity: Sums across ZIPs, cities and states.
+    description: Number of geocoded addresses.
+
+verified_queries:
+  - question: What is the geo_id of Georgia, Fulton County and the Atlanta metro area?
+    sql: |
+      SELECT geo_id, geo_name, level
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+      WHERE (level = 'State' AND iso_alpha2 = 'GA')
+         OR (level = 'County' AND geo_name = 'Fulton County' AND geo_id LIKE 'geoId/13%')
+         OR (level = 'CensusCoreBasedStatisticalArea' AND geo_name ILIKE 'Atlanta%')
+  - question: Which counties make up the Atlanta metro area?
+    sql: |
+      SELECT related_geo_id AS county_geo_id, related_geo_name AS county, relationship_type
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_RELATIONSHIPS
+      WHERE geo_id = 'geoId/C12060'
+        AND related_level = 'County'
+        AND relationship_type IN ('Contains', 'Overlaps')
+      ORDER BY county
+  - question: How many counties does each state have?
+    sql: |
+      SELECT s.iso_alpha2 AS state, s.geo_name, COUNT(*) AS counties
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_HIERARCHY h
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX c
+        ON c.geo_id = h.geo_id AND c.level = 'County' AND LENGTH(c.geo_id) = 11
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX s
+        ON s.geo_id = h.parent_geo_id AND s.level = 'State'
+      GROUP BY state, s.geo_name
+      ORDER BY counties DESC
+      LIMIT 10
+  - question: Which ZIP codes lie inside the Atlanta metro area?
+    sql: |
+      SELECT related_geo_id AS zip_geo_id, related_geo_name AS zip
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_RELATIONSHIPS
+      WHERE geo_id = 'geoId/C12060'
+        AND related_level = 'CensusZipCodeTabulationArea'
+        AND relationship_type = 'Contains'
+      ORDER BY zip
+  - question: Which county and metro area is ZIP 30303 in?
+    sql: |
+      SELECT related_level, related_geo_id, related_geo_name
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_RELATIONSHIPS
+      WHERE geo_id = 'zip/30303'
+        AND related_level IN ('County', 'CensusCoreBasedStatisticalArea')
+  - question: What is the average location of geocoded addresses in ZIP 30303?
+    sql: |
+      SELECT COUNT(*) AS addresses, AVG(latitude) AS avg_lat, AVG(longitude) AS avg_long
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_ADDRESSES
+      WHERE id_zip = 'zip/30303'

@@ -1,0 +1,104 @@
+domain: points_of_interest
+description: >
+  A directory of 20M US places and businesses (points of interest: shops,
+  restaurants, offices, churches, clinics, salons) with name, category,
+  phone, website and social links, each linked to a geocoded street
+  address. Updated 2026-12.
+synonyms: [points of interest, POI, businesses, local businesses, places, stores, restaurants, shops, business listings, business directory, locations, storefronts]
+
+# Conventions:
+# - Location comes only through the address: join
+#   POINT_OF_INTEREST_ADDRESSES_RELATIONSHIPS (poi_id -> address_id) to
+#   US_ADDRESSES (see the geography domain), which has city, state, ZIP,
+#   geo_ids and latitude/longitude. Filter US_ADDRESSES on id_state or id_zip
+#   first; both tables are large.
+# - category_main is null for 847k places, and low-confidence records
+#   include junk names. Filter source_confidence = 1 (or > 0) for clean
+#   counts.
+
+entities:
+  - name: poi
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.POINT_OF_INTEREST_INDEX
+    primary_key: poi_id
+    description: >
+      19,989,855 places with poi_name, category_main, category_alternate
+      (ARRAY of broader groups such as 'Professional Service'), phones,
+      websites and socials (ARRAYs), source_confidence and first and last
+      update dates.
+  - name: poi_address
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.POINT_OF_INTEREST_ADDRESSES_RELATIONSHIPS
+    primary_key: poi_id
+    description: One address per place (relationship_type is always 'Overlaps').
+  - name: address
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_ADDRESSES
+    primary_key: address_id
+    description: Geocoded US street addresses (180.7M) split into number, street, street_type and unit, with city, state, zip, id_zip / id_city / id_state geo_ids, latitude and longitude.
+
+relationships:
+  - from: poi_address.poi_id
+    to: poi.poi_id
+    type: one_to_one
+  - from: poi_address.address_id
+    to: address.address_id
+    type: many_to_one
+
+dimensions:
+  - name: category
+    entity: poi
+    column: category_main
+    description: >
+      Specific category: 'Real Estate Agent', 'Christian Place Of Worship',
+      'Health Care', 'Automotive Repair', 'Restaurant', 'Contractor',
+      'Insurance Agency', 'Hair Salon', 'Beauty Salon', 'Doctors Office',
+      'Coffee Shop', 'Pizza Restaurant', and many more. Match with ILIKE.
+  - name: source_confidence
+    entity: poi
+    column: source_confidence
+  - name: state
+    entity: address
+    column: state
+    description: Two-letter state ('GA').
+  - name: city
+    entity: address
+    column: city
+  - name: zip
+    entity: address
+    column: zip
+    description: Five-digit ZIP as TEXT.
+
+metrics:
+  - name: place_count
+    entity: poi
+    expression: COUNT(*)
+    unit: places
+    additivity: Additive.
+    description: Number of places.
+
+verified_queries:
+  - question: What are the most common kinds of places in the directory?
+    sql: |
+      SELECT category_main, COUNT(*) AS places
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.POINT_OF_INTEREST_INDEX
+      WHERE category_main IS NOT NULL AND source_confidence > 0
+      GROUP BY category_main
+      ORDER BY places DESC
+      LIMIT 15
+  - question: Which Georgia cities have the most coffee shops?
+    sql: |
+      SELECT a.city, COUNT(*) AS coffee_shops
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.POINT_OF_INTEREST_INDEX p
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.POINT_OF_INTEREST_ADDRESSES_RELATIONSHIPS r ON r.poi_id = p.poi_id
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_ADDRESSES a ON a.address_id = r.address_id
+      WHERE a.id_state = 'geoId/13' AND p.category_main = 'Coffee Shop'
+      GROUP BY a.city
+      ORDER BY coffee_shops DESC
+      LIMIT 10
+  - question: List restaurants in ZIP 30303 with their websites.
+    sql: |
+      SELECT p.poi_name, p.category_main, CONCAT_WS(' ', a.number, a.street, a.street_type) AS street_address, p.websites
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.POINT_OF_INTEREST_INDEX p
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.POINT_OF_INTEREST_ADDRESSES_RELATIONSHIPS r ON r.poi_id = p.poi_id
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_ADDRESSES a ON a.address_id = r.address_id
+      WHERE a.id_zip = 'zip/30303' AND p.category_main ILIKE '%restaurant%'
+      ORDER BY p.poi_name
+      LIMIT 25

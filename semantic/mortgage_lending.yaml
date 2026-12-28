@@ -1,0 +1,492 @@
+domain: mortgage_lending
+description: >
+  US mortgage lending: every HMDA mortgage application and purchased loan
+  (2017 to 2025, loan-level), FHFA house price, mortgage delinquency and
+  appraisal statistics, and Freddie Mac weekly mortgage rates (since 1971)
+  and its house price index.
+synonyms: [mortgages, home loans, HMDA, mortgage applications, denial rates, mortgage rates, house prices, home price index, delinquency, foreclosure, appraisals]
+
+entities:
+  - name: mortgage_application
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.HOME_MORTGAGE_DISCLOSURE_ATTRIBUTES
+    primary_key: null # the public HMDA extract has no unique key
+    description: >
+      One row per mortgage application or purchased loan reported under HMDA
+      (about 152 million rows; 11.6M to 26.3M per year). There is no row ID:
+      aggregate with COUNT, SUM, MEDIAN. `year` is TEXT, so filter year = '2024'.
+      In 2017, legal_entity_identifier, financial_institution_name and
+      interest_rate are all NULL; from 2018 on they are filled in.
+      Amounts are rounded for privacy: loan_amount and property_value to the
+      middle of a $10,000 band (235000), applicant_income to whole $1,000s.
+      The table also has state_name, county_name and msa_name, so no join is
+      needed for place names.
+  - name: house_price_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FHFA_HOUSE_PRICE_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Twelve FHFA house price index series, one row each. All of them are
+      listed under the house_price_variable dimension below, so you rarely
+      need to query this table.
+  - name: house_price_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FHFA_HOUSE_PRICE_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      One row per series, place and period (dates are the last day of the
+      month or quarter). Filter on the variable code directly. Values are
+      index levels, not prices: compare them as percent changes.
+  - name: mortgage_performance_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FHFA_MORTGAGE_PERFORMANCE_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Sixteen FHFA mortgage performance series: 4 measures (30-60 days past
+      due, 90+ days past due, in foreclosure, in forbearance) for 4 markets.
+      All are listed under the mortgage_performance_variable dimension.
+  - name: mortgage_performance_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FHFA_MORTGAGE_PERFORMANCE_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      One row per series, place and quarter (2002 to 2026-06-30). Values are
+      fractions even though the catalog's unit says Percent: 0.01 means 1%.
+  - name: appraisal_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FHFA_UNIFORM_APPRAISAL_ATTRIBUTES
+    primary_key: variable
+    description: >
+      32,744 FHFA appraisal series. Too many to list: search this table
+      (see the appraisal_variable dimension) before querying the timeseries.
+  - name: appraisal_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FHFA_UNIFORM_APPRAISAL_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      One row per appraisal series, place and period (2013 to 2024-09-30).
+      Find the variable code in appraisal_attributes first; never scan this
+      table to discover series.
+  - name: freddie_mac_housing_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FREDDIE_MAC_HOUSING_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Ten Freddie Mac series: weekly national mortgage rates (the Primary
+      Mortgage Market Survey) and its monthly house price index. All are
+      listed under the freddie_mac_variable dimension.
+  - name: freddie_mac_housing_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FREDDIE_MAC_HOUSING_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      One row per series, place and week (rates) or month (house price index).
+      Rates exist only for geo_id = 'country/USA'. Rates are fractions even
+      though the catalog's unit says Percent: 0.0676 means 6.76%.
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: >
+      Names for geo_ids, e.g. 'geoId/06' = California (level 'State'),
+      'geoId/C41860' = San Francisco-Oakland-Fremont, CA Metro Area,
+      'country/USA' = United States. Join it to get place names for the
+      FHFA and Freddie Mac series, and filter on `level`.
+
+relationships:
+  - from: house_price_timeseries.variable
+    to: house_price_attributes.variable
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched variables
+  - from: mortgage_performance_timeseries.variable
+    to: mortgage_performance_attributes.variable
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched variables
+  - from: appraisal_timeseries.variable
+    to: appraisal_attributes.variable
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched variables
+  - from: freddie_mac_housing_timeseries.variable
+    to: freddie_mac_housing_attributes.variable
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched variables
+  - from: house_price_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+  - from: mortgage_performance_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+  - from: appraisal_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+  - from: freddie_mac_housing_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+  - from: mortgage_application.state_geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+  - from: mortgage_application.county_geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+  - from: mortgage_application.msa_geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+
+dimensions:
+  # ---- HMDA applications ----
+  - name: application_year
+    entity: mortgage_application
+    column: year
+    description: Reporting year as TEXT, '2017' to '2025'. Use '2018' or later for lender names and interest rates.
+  - name: action_taken
+    entity: mortgage_application
+    column: action_taken
+    description: What happened to the application. Rows per value across all years.
+    values:
+      Loan originated: The loan was made (81M rows). Use it for lending volume and loan terms.
+      Application denied: Denied by the lender (22M).
+      Application withdrawn by applicant: Withdrawn before a decision (19M).
+      Purchased loan: Bought from another lender, not originated by the reporter (18M). Leave it out of application counts and denial rates.
+      File closed for incompleteness: (7.1M)
+      Application approved but not accepted: Approved, but the applicant did not take it (4.0M).
+      Preapproval request approved but not accepted: (1.0M)
+      Preapproval request denied: (0.6M)
+  - name: loan_purpose
+    entity: mortgage_application
+    column: loan_purpose
+    values:
+      Home purchase: (69M rows)
+      Refinancing: (39M)
+      Cash-out refinancing: (23M)
+      Home improvement: (11M)
+      Other purpose: (9.4M)
+      N/A: Not applicable, mostly purchased loans (1.1M).
+  - name: loan_type
+    entity: mortgage_application
+    column: loan_type
+    values:
+      Conventional: Not government-backed (116M rows).
+      Federal Housing Administration insured: FHA (21M).
+      Veterans Affairs guaranteed: VA (13M).
+      USDA Rural Housing Service or the Farm Service Agency guaranteed: USDA/RHS/FSA (1.6M).
+  - name: occupancy_type
+    entity: mortgage_application
+    column: occupancy_type
+    description: >
+      'Principal residence' (139M rows), 'Investment property' (9.1M),
+      'Second residence' (3.4M), 'Not owner-occupied' (1.3M, 2017 only).
+  - name: primary_denial_reason
+    entity: mortgage_application
+    column: primary_denial_reason
+    description: >
+      Set only for denied applications. Most common: 'Debt-to-income ratio',
+      'Credit history', 'Collateral', 'Credit application incomplete', 'Other',
+      'Unverifiable information', 'Insufficient cash', 'Employment history'.
+  - name: purchaser_type
+    entity: mortgage_application
+    column: purchaser_type
+    description: >
+      Who bought the loan after origination: 'Fannie Mae', 'Freddie Mac',
+      'Ginnie Mae', 'Private securitizer', banks, credit unions, ... NULL for
+      more than half of rows (loans not sold, or not originated).
+  - name: lender_name
+    entity: mortgage_application
+    column: financial_institution_name
+    description: >
+      Name of the reporting lender, e.g. 'ROCKET MORTGAGE, LLC', 'Bank Of
+      America, National Association' (case varies, so use ILIKE). NULL in 2017.
+  - name: lender_lei
+    entity: mortgage_application
+    column: legal_entity_identifier
+    description: The lender's Legal Entity Identifier. A cleaner lender key than the name. NULL in 2017.
+  - name: property_state
+    entity: mortgage_application
+    column: state_name
+    description: State name, e.g. 'California'. state_geo_id holds the same as a geo_id ('geoId/06').
+  - name: property_county
+    entity: mortgage_application
+    column: county_name
+    description: County name. county_geo_id holds the same as a geo_id.
+  - name: property_metro_area
+    entity: mortgage_application
+    column: msa_name
+    description: >
+      Metro area name. msa_geo_id mixes metro areas ('geoId/C...') and
+      metropolitan divisions ('geoId/M...', parts of the largest metros), so
+      it does not always match a CBSA. NULL for about 14% of rows (outside metros).
+  - name: applicant_sex
+    entity: mortgage_application
+    column: applicant_sex
+    description: "'Male', 'Female', 'Applicant selected both', 'Not provided' (7%) or NULL (10%)."
+  - name: applicant_race
+    entity: mortgage_application
+    column: applicant_race
+    description: >
+      Broad groups ('White', 'Black or African American', 'Asian', 'American
+      Indian or Alaska Native', 'Native Hawaiian or Other Pacific Islander') and
+      detailed ones ('Chinese', 'Filipino', ...). 'Not provided' (14%) or NULL
+      (10%) are common.
+  - name: applicant_ethnicity
+    entity: mortgage_application
+    column: applicant_ethnicity
+    description: >
+      'Not Hispanic or Latino', 'Hispanic or Latino', detailed groups
+      ('Mexican', 'Puerto Rican', 'Cuban', ...), 'Not provided' or NULL.
+
+  # ---- FHFA house prices ----
+  - name: house_price_variable
+    entity: house_price_timeseries
+    column: variable
+    description: >
+      Which FHFA index a row holds: code, frequency, first date and places.
+      Quarterly series end 2026-06-30, monthly ones 2026-08-31. SA = seasonally
+      adjusted, NSA = not.
+    values:
+      FHFA_HPI_traditional_purchase-only_quarterly_SA: The standard index for price growth by state or metro (1991-, Country, State, CBSA, division).
+      FHFA_HPI_traditional_purchase-only_quarterly_NSA: Same, not seasonally adjusted (1991-, Country, State, CBSA, division).
+      FHFA_HPI_traditional_purchase-only_monthly_SA: Monthly, national only (1991-, Country).
+      FHFA_HPI_traditional_purchase-only_monthly_NSA: Monthly, national only, not seasonally adjusted (1991-, Country).
+      FHFA_HPI_traditional_all-transactions_quarterly_NSA: Includes refinance appraisals; the longest history (1975-, Country, State, CBSA, division).
+      FHFA_HPI_traditional_expanded-data_quarterly_SA: Adds non-Fannie/Freddie sales (1991-, Country, State, CBSA, division).
+      FHFA_HPI_traditional_expanded-data_quarterly_NSA: Same, not seasonally adjusted (1991-, Country, State, CBSA, division).
+      FHFA_HPI_distress-free_purchase-only_quarterly_SA: Leaves out foreclosure and short sales (1991-, CBSA, division only).
+      FHFA_HPI_distress-free_purchase-only_quarterly_NSA: Same, not seasonally adjusted (1991-, CBSA, division only).
+      FHFA_HPI_non-metro_all-transactions_quarterly_NSA: Areas outside metros, by state (1995-, State).
+      FHFA_HPI_manufactured_purchase-only_quarterly_NSA: Manufactured homes (2000-, Country).
+      FHFA_HPI_manufactured_all-transactions_quarterly_NSA: Manufactured homes, with refinances (2000-, Country).
+  - name: house_price_date
+    entity: house_price_timeseries
+    column: date
+    type: date
+    description: Last day of the quarter (or month for monthly series). Latest 2026-06-30 quarterly, 2026-08-31 monthly.
+
+  # ---- FHFA mortgage performance ----
+  - name: mortgage_performance_variable
+    entity: mortgage_performance_timeseries
+    column: variable
+    description: >
+      Measure and market, all quarterly from 2002 to 2026-06-30, for Country,
+      State, CBSA and division. Use the codes exactly as written (they contain
+      commas and spaces). Markets: All Mortgages; Enterprise Acquisitions
+      (Fannie Mae and Freddie Mac); Government / Non-Conventional (FHA, VA,
+      ...); Other Conventional Market.
+    values:
+      Percent_30_or_60_Days_Past_Due_Date_All Mortgages: 30 to 89 days late, all mortgages.
+      Percent_30_or_60_Days_Past_Due_Date_Enterprise Acquisitions: 30 to 89 days late, Fannie/Freddie.
+      Percent_30_or_60_Days_Past_Due_Date_Government / Non-Conventional: 30 to 89 days late, government-backed.
+      Percent_30_or_60_Days_Past_Due_Date_Other Conventional Market: 30 to 89 days late, other conventional.
+      Percent_90_or_More,_Days_Past_Due_Date_All Mortgages: Seriously delinquent (90+ days), all mortgages. The usual delinquency figure.
+      Percent_90_or_More,_Days_Past_Due_Date_Enterprise Acquisitions: 90+ days, Fannie/Freddie.
+      Percent_90_or_More,_Days_Past_Due_Date_Government / Non-Conventional: 90+ days, government-backed.
+      Percent_90_or_More,_Days_Past_Due_Date_Other Conventional Market: 90+ days, other conventional.
+      Percent_in_the_Process_of_Foreclosure,_Bankruptcy,_or_Deed_in_Lieu_All Mortgages: In foreclosure, bankruptcy or deed in lieu, all mortgages.
+      Percent_in_the_Process_of_Foreclosure,_Bankruptcy,_or_Deed_in_Lieu_Enterprise Acquisitions: Same, Fannie/Freddie.
+      Percent_in_the_Process_of_Foreclosure,_Bankruptcy,_or_Deed_in_Lieu_Government / Non-Conventional: Same, government-backed.
+      Percent_in_the_Process_of_Foreclosure,_Bankruptcy,_or_Deed_in_Lieu_Other Conventional Market: Same, other conventional.
+      PFORB_-_Percent_in_Forbearance_All Mortgages: In forbearance (payments paused), all mortgages.
+      PFORB_-_Percent_in_Forbearance_Enterprise Acquisitions: In forbearance, Fannie/Freddie.
+      PFORB_-_Percent_in_Forbearance_Government / Non-Conventional: In forbearance, government-backed.
+      PFORB_-_Percent_in_Forbearance_Other Conventional Market: In forbearance, other conventional.
+  - name: mortgage_performance_date
+    entity: mortgage_performance_timeseries
+    column: date
+    type: date
+    description: Last day of the quarter, 2002-03-31 to 2026-06-30.
+
+  # ---- Freddie Mac rates and house price index ----
+  - name: freddie_mac_variable
+    entity: freddie_mac_housing_timeseries
+    column: variable
+    description: Which series a row holds. Rates are weekly and national only; the index is monthly.
+    values:
+      FRM_30_YR: 30-year fixed mortgage rate, the headline rate (weekly, 1971 to 2026-09-10).
+      FRM_15_YR: 15-year fixed mortgage rate (weekly, 1991 to 2026-09-10).
+      FRM_30_YR_FEES_POINTS: Fees and points on 30-year loans (weekly, 1971 to 2022-11-10 only).
+      FRM_15_YR_FEES_POINTS: Fees and points on 15-year loans (weekly, 1991 to 2022-11-10 only).
+      ARM_5_1_YR: 5/1 adjustable-rate mortgage rate (weekly, 2005 to 2022-11-10 only).
+      ARM_5_1_YR_FEES_POINTS: Fees and points on 5/1 ARMs (weekly, 2005 to 2022-11-10 only).
+      ARM_5_1_YR_MARGINS: Margin on 5/1 ARMs (weekly, 2005 to 2022-11-10 only).
+      ARM_5_1_YR_SPREAD: Spread on 5/1 ARMs (weekly, 2016 to 2022-11-10 only).
+      INDEX_SA: Freddie Mac House Price Index, seasonally adjusted (monthly, 1975 to 2026-08-31; Country, State, CBSA).
+      INDEX_NSA: Freddie Mac House Price Index, not seasonally adjusted (monthly, 1975 to 2026-08-31; Country, State, CBSA).
+  - name: freddie_mac_date
+    entity: freddie_mac_housing_timeseries
+    column: date
+    type: date
+    description: Weekly survey date for rates (Thursdays in recent years, mostly Fridays in older data); last day of the month for the index.
+
+  # ---- FHFA appraisals ----
+  - name: appraisal_variable
+    entity: appraisal_attributes
+    column: variable
+    description: >
+      Find series by searching variable_name (ILIKE) or filtering these columns:
+      appraisal_source ('FHA Single Family', 'Enterprise Single Family',
+      'Enterprise Condo'); appraisal_purpose ('Purchase', 'Refinance',
+      'Purchase & Refinance'); variable_group ('Median Appraised Value', 'Mean
+      Appraised Value', 'Count of Appraisals', '% of Appraisals Below Contract
+      Price', ...); frequency ('Annual', 'Quarterly'); and characteristic with
+      category (e.g. 'Year Built', 'Lot Size', 'Quality of Construction').
+      Every series is split by one characteristic: there is no all-properties
+      total, so say which characteristic a figure is for.
+  - name: appraisal_date
+    entity: appraisal_timeseries
+    column: date
+    type: date
+    description: End of the year or quarter, 2013 to 2024-09-30.
+
+  # ---- Places, for the series tables ----
+  - name: place_name
+    entity: geography
+    column: geo_name
+    description: e.g. 'California', 'United States', 'San Francisco-Oakland-Fremont, CA Metro Area'.
+  - name: place_level
+    entity: geography
+    column: level
+    description: >
+      'Country', 'State', 'CensusCoreBasedStatisticalArea' (metro areas),
+      'CensusMetropolitanDivision', 'County', ... Filter on it to compare
+      places of one kind.
+
+metrics:
+  # ---- HMDA ----
+  - name: application_count
+    entity: mortgage_application
+    expression: COUNT(*)
+    filters: ["action_taken <> 'Purchased loan'"]
+    additivity: Sums across groups and years.
+    description: Applications received (purchased loans are not applications).
+  - name: originated_loan_count
+    entity: mortgage_application
+    expression: COUNT(*)
+    filters: ["action_taken = 'Loan originated'"]
+    additivity: Sums across groups and years.
+    description: Loans made. Use it for "how many mortgages" questions.
+  - name: origination_volume
+    entity: mortgage_application
+    expression: SUM(loan_amount)
+    filters: ["action_taken = 'Loan originated'"]
+    unit: USD
+    additivity: Sums across groups and years.
+    description: Dollar volume of loans made. About $2.0 trillion in 2024.
+  - name: median_loan_amount
+    entity: mortgage_application
+    expression: MEDIAN(loan_amount)
+    filters: ["action_taken = 'Loan originated'"]
+    unit: USD
+    additivity: Not additive. Recompute for each group.
+    description: Typical loan size ($235,000 in 2024). Amounts are rounded to the middle of a $10,000 band.
+  - name: median_applicant_income
+    entity: mortgage_application
+    expression: MEDIAN(applicant_income)
+    filters: ["action_taken = 'Loan originated'"]
+    unit: USD
+    additivity: Not additive. Recompute for each group.
+    description: Typical borrower income ($113,000 in 2024). NULL for about 15% of rows.
+  - name: median_interest_rate
+    entity: mortgage_application
+    expression: MEDIAN(interest_rate)
+    filters: ["action_taken = 'Loan originated'", "year >= '2018'"]
+    unit: fraction (0.06875 = 6.875%)
+    additivity: Not additive. Recompute for each group.
+    description: Typical rate on loans made. Multiply by 100 to show percent. Not available for 2017.
+  - name: denial_rate
+    entity: mortgage_application
+    expression: >
+      COUNT_IF(action_taken = 'Application denied')
+      / NULLIF(COUNT_IF(action_taken IN ('Loan originated', 'Application approved but not accepted', 'Application denied')), 0)
+    unit: fraction
+    additivity: Not additive. Recompute for each group.
+    description: >
+      Share of decided applications that were denied (the standard HMDA
+      definition: withdrawn, incomplete and purchased loans are left out).
+      25.6% for conventional loans in 2024.
+
+  # ---- Series ----
+  - name: house_price_index
+    entity: house_price_timeseries
+    expression: value
+    unit: index level
+    additivity: Never sum or average across places. Compare as percent change over time.
+    description: FHFA house price index level. Pick one house_price_variable and one place.
+  - name: mortgage_rate
+    entity: freddie_mac_housing_timeseries
+    expression: value
+    filters: ["geo_id = 'country/USA'"]
+    unit: fraction (0.0676 = 6.76%)
+    additivity: Average across weeks for a month or year. Never sum.
+    description: Freddie Mac weekly survey rate. Filter one variable, usually FRM_30_YR. Multiply by 100 to show percent.
+  - name: mortgage_performance_rate
+    entity: mortgage_performance_timeseries
+    expression: value
+    unit: fraction (0.01 = 1%)
+    additivity: Never sum across series, places or dates.
+    description: Share of mortgages delinquent, in foreclosure or in forbearance, per mortgage_performance_variable.
+  - name: appraisal_value
+    entity: appraisal_timeseries
+    expression: value
+    unit: depends on the series (USD, Count, Percent or Ratio; see the catalog's unit column)
+    additivity: Never sum across series. Counts sum across places; values and percents do not.
+    description: Value of one appraisal series for one place and period.
+
+verified_queries:
+  - question: How many mortgages were originated each year since 2018, and what was the typical loan size?
+    sql: |
+      SELECT year, COUNT(*) AS originated_loans,
+             MEDIAN(loan_amount) AS median_loan_amount_usd,
+             SUM(loan_amount) AS origination_volume_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.HOME_MORTGAGE_DISCLOSURE_ATTRIBUTES
+      WHERE action_taken = 'Loan originated' AND year >= '2018'
+      GROUP BY year
+      ORDER BY year
+  - question: What was the mortgage denial rate by loan type in 2024?
+    sql: |
+      SELECT loan_type,
+             COUNT_IF(action_taken = 'Application denied')
+               / NULLIF(COUNT_IF(action_taken IN ('Loan originated',
+                                                  'Application approved but not accepted',
+                                                  'Application denied')), 0) AS denial_rate,
+             COUNT_IF(action_taken IN ('Loan originated', 'Application approved but not accepted',
+                                       'Application denied')) AS decided_applications
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.HOME_MORTGAGE_DISCLOSURE_ATTRIBUTES
+      WHERE year = '2024'
+      GROUP BY loan_type
+      ORDER BY denial_rate DESC
+  - question: Which 5 lenders originated the most mortgages in 2024?
+    sql: |
+      SELECT financial_institution_name AS lender,
+             COUNT(*) AS originated_loans,
+             SUM(loan_amount) AS origination_volume_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.HOME_MORTGAGE_DISCLOSURE_ATTRIBUTES
+      WHERE year = '2024' AND action_taken = 'Loan originated'
+      GROUP BY lender
+      ORDER BY originated_loans DESC
+      LIMIT 5
+  - question: What was the average 30-year fixed mortgage rate each year since 2015?
+    sql: |
+      SELECT YEAR(date) AS year,
+             ROUND(AVG(value) * 100, 2) AS avg_30y_rate_pct,
+             ROUND(MIN(value) * 100, 2) AS low_pct,
+             ROUND(MAX(value) * 100, 2) AS high_pct
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FREDDIE_MAC_HOUSING_TIMESERIES
+      WHERE variable = 'FRM_30_YR' AND geo_id = 'country/USA' AND date >= '2015-01-01'
+      GROUP BY YEAR(date)
+      ORDER BY year
+  - question: How much did house prices change over the last year in each state?
+    sql: |
+      WITH hpi AS (
+        SELECT geo_id, date, value
+        FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FHFA_HOUSE_PRICE_TIMESERIES
+        WHERE variable = 'FHFA_HPI_traditional_purchase-only_quarterly_SA'
+      )
+      SELECT g.geo_name AS state, cur.date,
+             ROUND((cur.value / prev.value - 1) * 100, 1) AS yoy_change_pct
+      FROM hpi cur
+      JOIN hpi prev ON prev.geo_id = cur.geo_id AND prev.date = DATEADD(year, -1, cur.date)
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = cur.geo_id
+      WHERE g.level = 'State' AND cur.date = (SELECT MAX(date) FROM hpi)
+      ORDER BY yoy_change_pct DESC
+  - question: How has the share of seriously delinquent (90+ days) US mortgages changed since 2019?
+    sql: |
+      SELECT date, ROUND(value * 100, 2) AS pct_90_plus_days_past_due
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FHFA_MORTGAGE_PERFORMANCE_TIMESERIES
+      WHERE variable = 'Percent_90_or_More,_Days_Past_Due_Date_All Mortgages'
+        AND geo_id = 'country/USA' AND date >= '2019-01-01'
+      ORDER BY date

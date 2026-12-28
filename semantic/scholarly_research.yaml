@@ -1,0 +1,175 @@
+domain: scholarly_research
+description: >
+  The OpenAlex catalog of scholarly research: 507M works (articles, books,
+  datasets, preprints) with DOI, title, date, citations, authors, concepts
+  and open-access status; 146M authors; 145k institutions; 282k journals
+  and other sources; publishers, funders and 65k research concepts, each
+  with works and citation counts by year.
+synonyms: [scholarly research, academic papers, scientific publications, journal articles, citations, citation counts, h-index, researchers, authors, universities, research institutions, journals, publishers, research funders, open access, bibliometrics, OpenAlex, DOI, preprints]
+
+# Conventions:
+# - Every id is a full URL: 'https://openalex.org/W2919115771' (works, W),
+#   A (authors), I (institutions), S (sources), P (publishers), F (funders),
+#   C (concepts). DOIs are URLs too: 'https://doi.org/10.1038/nature14539'.
+# - Links between entities are ARRAYs of ids (openalex_author_ids on a work,
+#   openalex_concept_ids, ...). Use ARRAY_CONTAINS('<id>'::VARIANT, col) or
+#   LATERAL FLATTEN.
+# - works_counts_by_year on authors, institutions, sources, concepts and
+#   funders is an ARRAY of {year, works_count, cited_by_count,
+#   oa_works_count} for about the last ten years: flatten it for trends
+#   instead of scanning the 507M-row works table.
+# - Author records are poorly disambiguated: one person can have several
+#   author ids (three 'Yann LeCun' records, none complete). Say so when
+#   reporting an author's totals.
+# - summary_stats is a VARIANT with h_index, i10_index and
+#   2yr_mean_citedness.
+
+entities:
+  - name: work
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENALEX_WORKS_INDEX
+    primary_key: openalex_work_id
+    description: >
+      506.7M works. Has doi, work_title, work_type ('article', 'book-chapter',
+      'dataset', 'preprint', ...), work_language, publication_date,
+      works_cited_by_count, is_retracted, author, concept and referenced-work
+      id ARRAYs, open_access (VARIANT with is_oa and oa_status),
+      bibliographic_info (volume, issue, pages) and work_primary_location
+      (VARIANT, source id under source:id). Look up by doi or id; filter by
+      publication_date for aggregates; avoid abstract_inverted_index.
+      Citation counts have known errors: a 2020 Plasma and Fusion Research
+      paper shows 801,217 citations (the same National Institute for Fusion
+      Science glitch as below); flag implausible outliers when ranking.
+  - name: author
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENALEX_AUTHORS_INDEX
+    primary_key: openalex_author_id
+    description: >
+      146M author records with name, ORCID, works and citation counts,
+      last known institution and summary_stats (h-index). See the
+      disambiguation caveat above.
+  - name: institution
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENALEX_INSTITUTIONS_INDEX
+    primary_key: openalex_institution_id
+    description: >
+      144,784 institutions with type (education, facility, government,
+      company, healthcare, nonprofit, ...), country and state geo_ids, city,
+      ROR id, works and citation counts. Some facilities have inflated works
+      counts (National Institute for Fusion Science: 42.7M), so rank by
+      works_cited_by_count or filter institution_type = 'education'.
+  - name: source
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENALEX_SOURCES_INDEX
+    primary_key: openalex_source_id
+    description: 281,522 journals, repositories, conferences and ebook platforms with ISSN, publisher, open-access flags and article processing charge (USD).
+  - name: publisher
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENALEX_PUBLISHERS_INDEX
+    primary_key: openalex_publisher_id
+    description: 10,751 publishers with parent publisher, countries and counts. Imprints are separate rows (Springer Nature vs Springer Science+Business Media).
+  - name: funder
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENALEX_FUNDERS_INDEX
+    primary_key: openalex_funder_id
+    description: 41,846 research funders with country, works and citation counts.
+  - name: concept
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENALEX_CONCEPTS_INDEX
+    primary_key: openalex_concept_id
+    description: 65,073 research concepts in a hierarchy ('Computer science', 'Machine learning'), with Wikidata id and counts.
+
+relationships:
+  - from: author.last_known_openalex_institution_id
+    to: institution.openalex_institution_id
+    type: many_to_one
+  - from: source.openalex_publisher_id
+    to: publisher.openalex_publisher_id
+    type: many_to_one
+  - from: work.openalex_author_ids
+    to: author.openalex_author_id
+    type: many_to_many
+  - from: work.openalex_concept_ids
+    to: concept.openalex_concept_id
+    type: many_to_many
+
+dimensions:
+  - name: work_type
+    entity: work
+    column: work_type
+  - name: publication_date
+    entity: work
+    column: publication_date
+    type: date
+  - name: work_language
+    entity: work
+    column: work_language
+    description: Language name ('English').
+  - name: is_retracted
+    entity: work
+    column: is_retracted
+  - name: institution_type
+    entity: institution
+    column: institution_type
+    values:
+      education: Universities and colleges.
+      facility: Research facilities and labs.
+      government: Government bodies (CNRS, Chinese Academy of Sciences).
+      company: Companies.
+      healthcare: Hospitals.
+      nonprofit: Nonprofits.
+  - name: institution_country
+    entity: institution
+    column: institution_country_geo_id
+    description: Country as a geo_id ('country/USA').
+  - name: source_type
+    entity: source
+    column: source_type
+    description: "'journal', 'repository', 'conference', 'ebook platform', 'book series'."
+  - name: concept_name
+    entity: concept
+    column: concept_name
+
+metrics:
+  - name: work_count
+    entity: work
+    expression: COUNT(*)
+    unit: works
+    additivity: Additive.
+    description: Number of works.
+  - name: citations
+    entity: work
+    expression: SUM(works_cited_by_count)
+    unit: citations
+    additivity: Additive across works.
+    description: Citations received.
+
+verified_queries:
+  - question: Look up the paper with DOI 10.1038/nature14539.
+    sql: |
+      SELECT openalex_work_id, work_title, work_type, publication_date, works_cited_by_count,
+             ARRAY_SIZE(openalex_author_ids) AS authors, open_access:oa_status::STRING AS oa_status
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENALEX_WORKS_INDEX
+      WHERE doi = 'https://doi.org/10.1038/nature14539'
+  - question: Which universities are the most cited?
+    sql: |
+      SELECT institution_name, institution_country_geo_id, works_count, works_cited_by_count,
+             summary_stats:h_index::NUMBER AS h_index
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENALEX_INSTITUTIONS_INDEX
+      WHERE institution_type = 'education'
+      ORDER BY works_cited_by_count DESC
+      LIMIT 10
+  - question: How many works has Harvard University published each year recently?
+    sql: |
+      SELECT y.value:year::NUMBER AS year, y.value:works_count::NUMBER AS works,
+             y.value:cited_by_count::NUMBER AS citations_received
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENALEX_INSTITUTIONS_INDEX i,
+           LATERAL FLATTEN(input => i.works_counts_by_year) y
+      WHERE i.institution_name = 'Harvard University'
+      ORDER BY year
+  - question: What were the most cited works published in 2020?
+    sql: |
+      SELECT work_title, work_type, doi, works_cited_by_count
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENALEX_WORKS_INDEX
+      WHERE publication_date BETWEEN '2020-01-01' AND '2020-12-31'
+      ORDER BY works_cited_by_count DESC
+      LIMIT 10
+  - question: Which funders support the most research?
+    sql: |
+      SELECT funder_name, funder_country_geo_id, works_count, works_cited_by_count
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENALEX_FUNDERS_INDEX
+      ORDER BY works_count DESC
+      LIMIT 10

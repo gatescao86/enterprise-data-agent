@@ -1,0 +1,628 @@
+domain: sec
+description: >
+  SEC filings data: the directory of EDGAR filers (CIK), reported revenue of
+  public companies by quarter, year, segment and geography (2013 to 2026),
+  13F institutional holdings (2013 to 2025 Q3), registered investment advisers
+  and their assets under management, mutual funds and their N-PORT holdings
+  (2019 to 2026), insider trades and holdings (Forms 3, 4 and 5), Form 144
+  notices of planned insider sales (2023 to 2026), broker-dealers,
+  security-based swap dealers, and an index of all filings (1995 to 2026).
+synonyms: [SEC filings, EDGAR, CIK, company revenue, 10-K, 10-Q, 13F, institutional holdings, investment advisers, RIA, AUM, mutual funds, N-PORT, fund holdings, insider trading, Form 4, Form 3, Form 5, Form 144, planned insider sales, 10b5-1, broker-dealers, swap dealers]
+
+# Keys: cik is TEXT, zero-padded to 10 digits ('0000320193' = Apple). adsh is
+# the filing accession number ('0000036405-26-000473'). Names are upper case
+# in most tables, so match with ILIKE.
+# Not modeled because they duplicate tables here: SEC_HOLDING_FILING_INDEX /
+# _ATTRIBUTES (same filings as SEC_13F_*) and SEC_NPORT_PARTC_INVESTMENTS_INDEX
+# (same rows as SEC_NPORT_INVESTMENTS_INDEX).
+
+entities:
+  # ---- filers and filings ----
+  - name: sec_filer
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_CIK_INDEX
+    primary_key: cik
+    description: >
+      Every EDGAR filer (999,026), cik unique: companies, funds, individuals.
+      Has the SIC industry (sic, sic_code_description), state of
+      incorporation, fiscal_year_end ('0927'), and business and mailing
+      addresses with geo_ids (state_geo_id, zip_geo_id). company_id is filled
+      for 715,956. sec_filer_category is mostly NULL; don't rely on it.
+  - name: corporate_report
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_CORPORATE_REPORT_INDEX
+    primary_key: null # adsh repeats when a filing has several filers (12.04M adsh in 13.29M rows)
+    description: >
+      Index of filings (13.29M rows, 1995 to 2026-09-22): who filed which form
+      when, with fiscal_year and fiscal_period. No financial values. Most
+      common forms since 2025: 4, 424B2, 144, 8-K, NPORT-P, D, 3, SCHEDULE_13G_A,
+      6-K; 10-K has 231k rows in all.
+  - name: revenue
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_METRICS_TIMESERIES
+    primary_key: [cik, variable_name, period_start_date, period_end_date]
+    description: >
+      Revenue reported in 10-K and 10-Q filings (3.33M rows, 9,813 companies,
+      periods ending 2013 to 2026-09). Revenue only: there is no net income,
+      assets or EPS here. One row per company, line and period, holding the
+      latest reported value. variable_name reads 'NET SALES | QUARTERLY',
+      'NET SALES | SEGMENT: IPHONE | ANNUAL' or 'NET SALES | GEOGRAPHY:
+      UNITED STATES | ANNUAL'. For the company total keep business_segment IS
+      NULL AND geo_name IS NULL. tag is the XBRL tag (6 revenue tags, e.g.
+      RevenueFromContractWithCustomerExcludingAssessedTax, Revenues,
+      SalesRevenueNet), and a company can switch tags between years. fiscal_year
+      and fiscal_period follow the company's fiscal calendar (Apple FY2025
+      ended 2025-09-27: 416.161B). unit is mostly USD.
+
+  # ---- 13F institutional holdings ----
+  - name: sec_13f_filing
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_13F_INDEX
+    primary_key: adsh
+    description: >
+      One row per 13F filing (409,883, filed 2013-05-20 to 2026-09-22, 16,539
+      managers). submission_type: 13F-HR (307,364, holdings report), 13F-NT
+      (85,986, notice with no holdings), 13F-HR/A (15,766, amendment), 13F-NT/A.
+      Use 13F-HR to avoid double counting amendments. The quarter held is
+      reporting_period_year and reporting_period_quarter (NUMBER), not
+      filing_date. number_of_holdings and total_holding_value are TEXT: wrap in
+      TRY_TO_NUMBER. Every cik is in sec_filer.
+  - name: sec_13f_holding
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_13F_ATTRIBUTES
+    primary_key: null # one row per line of a filing; no line number column
+    description: >
+      Holding lines (111M), about 3.0 to 3.15M per quarter through 2025 Q3.
+      2025 Q4 and 2026 Q1 have no lines yet and 2026 Q2 only 34, so 2025 Q3
+      is the latest usable quarter. market_value is in dollars and
+      number_of_shares in shares. primary_ticker is the security's ticker
+      (e.g. 'NVDA'). putcall is 'Put' or 'Call' for options; keep putcall IS
+      NULL for the shares themselves. openfigi_* are ARRAYs. Join
+      sec_13f_filing on adsh for the manager and quarter.
+
+  # ---- investment advisers ----
+  - name: investment_adviser
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_INVESTMENT_ADVISERS_INDEX
+    primary_key: crd_number
+    description: >
+      Investment advisers from Form ADV (21,928), crd_number (TEXT) unique.
+      registration_type is 'Registered' or 'ERA' (exempt reporting adviser);
+      registration_status Approved 12,564, Active 7,373, Exempt Reporting
+      1,555. adviser_type: STANDALONE, RELYING_ADVISER or
+      UMBRELLA_REGISTRATION. cik is an ARRAY; primary_cik (TEXT) is filled for
+      3,032. form_info is a VARIANT holding the raw Form ADV answers. Address
+      has state_geo_id and zip_geo_id.
+  - name: adviser_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_INVESTMENT_ADVISERS_ATTRIBUTES
+    primary_key: variable
+    description: Catalog of 297 Form ADV questions, e.g. Item5F@Q5F2C = 'Total U.S. Dollar Amount.' of assets under management.
+  - name: adviser_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_INVESTMENT_ADVISERS_TIMESERIES
+    primary_key: [crd_number, variable]
+    description: >
+      Form ADV answers (2.33M rows): one row per adviser and variable, from
+      the adviser's latest filing (date is that filing's date, 2008 to
+      2026-09). It is a current snapshot, not a history. value is TEXT, 'Y'/'N'
+      or a number: use TRY_TO_NUMBER. Assets under management (Item5F@Q5F2C)
+      is filled for 12,409 advisers.
+  - name: adviser_notice
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_INVESTMENT_ADVISERS_FILED_NOTICES_INDEX
+    primary_key: null # several notices per adviser and state
+    description: >
+      Notice filings with state regulators (128,925): regulator_geo_id is the
+      state's geo_id, filed_date is TEXT, filed_status the status. Use it for
+      "which states is this adviser notice-filed in".
+
+  # ---- funds ----
+  - name: investment_company
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_INVESTMENT_COMPANY_INDEX
+    primary_key: [company_series_class_id, reported_year]
+    description: >
+      Fund share classes by year (713,015 rows). reported_year is a DATE, Dec
+      31 of the year, 2010 to 2026 (about 43,000 classes in 2026); filter
+      reported_year = '2026-12-31' for the current list. Levels: cik (trust,
+      e.g. Vanguard Index Funds), series_id and series_name (the fund, e.g.
+      S000002839 'Vanguard 500 Index Fund'), class_id, class_name and
+      class_ticker (e.g. 'VFIAX'). organization_type is mostly 'N-1A/Open-end
+      Mutual Fund Filer' (39,138 in 2026), plus variable annuity and life
+      separate accounts.
+  - name: nport_filing
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_NPORT_FILING_INDEX
+    primary_key: adsh
+    description: >
+      Monthly portfolio reports of registered funds (355,867, adsh unique, 17,922
+      series). Public in practice once a quarter: each fund's report is public
+      for one month per fiscal quarter (11.6k of 13.3k series showed 4 months
+      in 2025), so a calendar month has only about a third of the funds (about
+      6.5k in Mar/Jun/Sep/Dec, 2.5k-4k otherwise). Never total one month: use
+      each fund's latest disclosure within the last 3 months. reported_date
+      is TEXT ('2026-06-30', range 2019-09-30 to 2026-08-31); timestamp_accepted
+      is when the SEC received it (30-60+ days later). submission_type NPORT-P
+      or NPORT-P_A (amendment: restates the WHOLE report, so it replaces the
+      original). One fund = series_id; take its latest filing with QUALIFY
+      ROW_NUMBER() OVER (PARTITION BY series_id ORDER BY reported_date DESC,
+      timestamp_accepted DESC) = 1. filer_cik/filer_name is the registrant
+      trust ('VANGUARD INDEX FUNDS'), not the adviser. Holdings lag filings:
+      in this copy 2026-06 has holdings for 6,917 of 6,926 filings, 2026-07 for
+      190 of 4,194 and 2026-08 for none, so check which months are loaded.
+  - name: nport_investment
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_NPORT_INVESTMENTS_INDEX
+    primary_key: null # one row per holding line of a filing
+    description: >
+      Holdings of each N-PORT filing (115.9M rows). Identify a company's
+      securities by issuer_lei (Twilio 5493004W8TRGD63APX93, across ~25
+      spellings of issuer_name and investment_title): ticker is mostly NULL
+      and derived_ticker almost always. One LEI covers all share classes
+      (GOOGL and GOOG share one): tell classes apart by ticker, then title
+      ('CL A', 'CL C'). For a stock's common shares keep asset_type =
+      'Equity-common' AND investment_balance_measure = 'Number of shares';
+      payoff_profile 'Short' lines are short positions; a fund can report
+      one stock on several lines (lots, shares on loan): sum them. investment_value is in USD; percent_of_fund_net_assets is a
+      fraction (NVIDIA 0.075 = 7.5% of the Vanguard 500 Index Fund).
+      asset_type: Equity-common, Debt, ABS-mortgage, Loan, Derivative-equity,
+      Short-term investment vehicle, ... debt_securities_info and asset_info
+      are VARIANTs.
+  - name: nport_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_NPORT_ATTRIBUTES
+    primary_key: variable
+    description: The 35 fund-level variables, listed under nport_variable below.
+  - name: nport_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_NPORT_TIMESERIES
+    primary_key: [adsh, variable]
+    description: Fund-level values of each N-PORT filing (11.9M rows), in USD. reported_date is TEXT.
+
+  # ---- insiders and broker-dealers ----
+  - name: form4_security
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_FORM4_SECURITIES_INDEX
+    primary_key: null # [adsh, _security_sequence] repeats across tables 1 and 2 of a filing
+    description: >
+      Lines of Form 4 insider filings (15.77M rows, 4.67M filings; form_type 4
+      or 4/A). issuer_cik, issuer_name and issuer_trading_symbol identify the
+      company. 4.13M lines are holdings with NULL transaction_date and
+      transaction_type; keep transaction_date IS NOT NULL for trades. 10,644
+      lines have impossible dates (years 0003 to 2050), so bound date ranges.
+      transaction_action is 'Acquired' or 'Disposed' (NULL on holdings);
+      transaction_shares and transaction_price_per_share give the size.
+      ownership is Direct or Indirect. security_type: Non-derivative (shares)
+      or Derivative (options, units).
+  - name: form4_reporting_owner
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_FORM4_REPORTING_OWNERS_INDEX
+    primary_key: null # one row per filing and owner
+    description: >
+      Who filed each Form 4 (5.03M rows): reporting_owner_name and
+      reporting_owner_cik. reporting_owner_relationship is an ARRAY such as
+      ['Director', 'Officer: CEO'] or ['10% Owner']: use LATERAL FLATTEN or
+      ARRAY_TO_STRING. A filing can list several owners, so joining
+      form4_security on adsh repeats lines.
+  - name: insider_filing_line
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_INSIDER_TRADING_SECURITIES_INDEX
+    primary_key: null
+    description: >
+      Same columns as form4_security but covering Forms 3 (initial holdings
+      when someone becomes an insider, 0.8M lines), 4 (15.4M) and 5 (annual,
+      0.4M) and their amendments: 17.0M lines. Use it for initial ownership
+      or year-end reports; for trades, form4_security is enough. Same
+      caveats on NULL transaction dates and impossible years.
+  - name: insider_filing_owner
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_INSIDER_TRADING_REPORTING_OWNERS_INDEX
+    primary_key: null # one row per filing and owner
+    description: Reporting owners for Forms 3, 4 and 5 (5.60M rows, 5.18M filings); same columns as form4_reporting_owner.
+  - name: form144_notice
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_FORM144_SECURITIES_INFO_INDEX
+    primary_key: null # adsh repeats when a notice lists several security lines
+    description: >
+      Form 144 notices of proposed sales of restricted or control stock by
+      insiders and affiliates (212,513 lines; about 30k notices a year since
+      electronic filing began in 2023, with a few stray earlier dates).
+      Issuer, filer, relationship (ARRAY: Officer, Director, 10% owner),
+      broker, shares to sell, aggregate_market_value, approximate sale_date
+      and exchange. A notice is an intention, not a trade: the trade shows up
+      later in Form 4. aggregate_market_value has typos (Barclays shows $82B in
+      2026), so rank by notice count or check large values.
+  - name: form144_recent_sale
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_FORM144_SECURITIES_SOLD_INDEX
+    primary_key: null # lines repeat across amended notices
+    description: Sales by the same seller in the 3 months before a Form 144 notice (788,026 lines), with shares sold and gross proceeds. Lines repeat across notices; deduplicate before summing.
+  - name: form144_acquisition
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_FORM144_SECURITIES_TO_BE_SOLD_INDEX
+    primary_key: null
+    description: How the shares to be sold were acquired (384,899 lines), with date, nature (e.g. restricted stock vesting, option exercise), from whom, and payment.
+  - name: swap_dealer
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_SWAP_DEALER_INDEX
+    primary_key: cik
+    description: 57 registered security-based swap dealers with registration date, withdrawal date (3 withdrawn) and UIC (LEI).
+  - name: broker_dealer
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_BROKER_DEALER_INDEX
+    primary_key: null # one row per firm and filing
+    description: >
+      Broker-dealer registrations (8,537 firms, 966,781 rows): one
+      'Registration' row per firm and a monthly 'Amendment' snapshot of each
+      registered firm (3,264 firms on 2026-08-31). Count firms on the latest
+      filing_date, not rows.
+
+relationships:
+  - from: revenue.cik
+    to: sec_filer.cik
+    type: many_to_one
+  - from: corporate_report.cik
+    to: sec_filer.cik
+    type: many_to_one
+  - from: sec_13f_holding.adsh
+    to: sec_13f_filing.adsh
+    type: many_to_one
+  - from: sec_13f_filing.cik
+    to: sec_filer.cik
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched
+  - from: adviser_timeseries.crd_number
+    to: investment_adviser.crd_number
+    type: many_to_one
+  - from: adviser_timeseries.variable
+    to: adviser_attributes.variable
+    type: many_to_one
+  - from: adviser_notice.crd_number
+    to: investment_adviser.crd_number
+    type: many_to_one
+  - from: nport_investment.adsh
+    to: nport_filing.adsh
+    type: many_to_one
+  - from: nport_timeseries.adsh
+    to: nport_filing.adsh
+    type: many_to_one
+  - from: nport_timeseries.variable
+    to: nport_attributes.variable
+    type: many_to_one
+  - from: nport_filing.series_id
+    to: investment_company.series_id
+    type: many_to_many # a series has several classes and years; filter reported_year and pick a class
+  - from: form4_reporting_owner.adsh
+    to: form4_security.adsh
+    type: many_to_many
+  - from: form4_security.issuer_cik
+    to: sec_filer.cik
+    type: many_to_one
+  - from: insider_filing_owner.adsh
+    to: insider_filing_line.adsh
+    type: many_to_many
+  - from: form144_notice.issuer_cik
+    to: sec_filer.cik
+    type: many_to_one
+  - from: form144_recent_sale.adsh
+    to: form144_notice.adsh
+    type: many_to_many
+  - from: form144_acquisition.adsh
+    to: form144_notice.adsh
+    type: many_to_many
+  # Stock prices (markets domain) join on ticker: STOCK_PRICE_TIMESERIES.ticker =
+  # sec_13f_holding.primary_ticker, form4_security.issuer_trading_symbol or
+  # investment_company.class_ticker. Tickers can be reused, so check the name.
+
+dimensions:
+  # ---- companies ----
+  - name: company_name
+    entity: sec_filer
+    column: company_name
+    description: Filer name, upper case, e.g. 'APPLE INC.'.
+  - name: sic_description
+    entity: sec_filer
+    column: sic_code_description
+    description: SIC industry, e.g. 'ELECTRONIC COMPUTERS'. sic holds the 4-digit code.
+  - name: filer_state
+    entity: sec_filer
+    column: state_geo_id
+    description: State of the business address as a geo_id. state holds the postal code.
+  - name: form_type
+    entity: corporate_report
+    column: form_type
+    description: SEC form, e.g. '10-K', '10-Q', '8-K', '4', 'S-1', 'DEF 14A'.
+  - name: filed_date
+    entity: corporate_report
+    column: filed_date
+    type: date
+
+  # ---- revenue ----
+  - name: revenue_line
+    entity: revenue
+    column: variable_name
+    description: "Line label with segment or geography and frequency, e.g. 'NET SALES | SEGMENT: IPHONE | ANNUAL'."
+  - name: business_segment
+    entity: revenue
+    column: business_segment
+    description: >
+      Segment for segment lines; NULL on total and geography lines. A company's
+      segment rows overlap (Apple lists products like IPHONE, regions like
+      AMERICAS, and the PRODUCT and SERVICE roll-ups), so never sum all of
+      them: pick one breakdown.
+  - name: revenue_geography
+    entity: revenue
+    column: geo_name
+    description: Geography for geography lines (e.g. 'UNITED STATES', 'CHINA'); NULL otherwise. geo_id is its geo_id where matched.
+  - name: revenue_frequency
+    entity: revenue
+    column: frequency
+    values:
+      ANNUAL: Full fiscal year (fiscal_period 'FY'), 800k rows.
+      QUARTERLY: One fiscal quarter (fiscal_period Q1 to Q4). Q4 rows are fewer because many companies report only the year.
+  - name: fiscal_year
+    entity: revenue
+    column: fiscal_year
+    description: Company fiscal year (FLOAT, e.g. 2025.0). Use period_end_date for calendar comparisons across companies.
+  - name: period_end_date
+    entity: revenue
+    column: period_end_date
+    type: date
+
+  # ---- 13F ----
+  - name: manager_name
+    entity: sec_13f_filing
+    column: filing_manager_name
+    description: 13F filer, e.g. 'VANGUARD GROUP INC', 'BlackRock, Inc.', 'FMR LLC' (mixed case, so use ILIKE).
+  - name: submission_type
+    entity: sec_13f_filing
+    column: submission_type
+    values:
+      13F-HR: Holdings report. Use this one.
+      13F-HR/A: Amendment to a holdings report.
+      13F-NT: Notice that holdings are reported by another manager; no holdings.
+      13F-NT/A: Amendment to a notice.
+  - name: holding_quarter
+    entity: sec_13f_filing
+    column: reporting_period_year
+    description: Year of the quarter held; pair with reporting_period_quarter (1 to 4).
+  - name: holding_ticker
+    entity: sec_13f_holding
+    column: primary_ticker
+    description: Ticker of the security held, e.g. 'NVDA'. security_name holds the name.
+  - name: holding_security_type
+    entity: sec_13f_holding
+    column: security_type
+    description: >
+      2025 Q3 lines: Common Stock 2.04M, ETP 589k, REIT 100k, ADR 96k,
+      Closed-End Fund 36k, US DOMESTIC (bonds, asset_class 'Corp') 14k, Equity WRT.
+  - name: putcall
+    entity: sec_13f_holding
+    column: putcall
+    description: "'Put' or 'Call' for option positions, NULL for the security itself."
+
+  # ---- advisers and funds ----
+  - name: adviser_name
+    entity: investment_adviser
+    column: company_name
+    description: Adviser legal name, upper case, e.g. 'FIDELITY MANAGEMENT & RESEARCH COMPANY LLC'.
+  - name: registration_type
+    entity: investment_adviser
+    column: registration_type
+    values:
+      Registered: SEC-registered investment adviser.
+      ERA: Exempt reporting adviser (e.g. venture or small private fund advisers).
+  - name: adviser_state
+    entity: investment_adviser
+    column: state_geo_id
+    description: State of the main office as a geo_id.
+  - name: adviser_variable
+    entity: adviser_timeseries
+    column: variable
+    description: Form ADV question. The ones most questions need
+    values:
+      Item5F@Q5F2C: Regulatory assets under management, total (USD).
+      Item5F@Q5F2A: Assets under management, discretionary (USD).
+      Item5F@Q5F2B: Assets under management, non-discretionary (USD).
+      Item5F@Q5F2F: Number of accounts.
+      Item5A@TtlEmp: Number of employees.
+  - name: fund_name
+    entity: investment_company
+    column: series_name
+    description: Fund name, e.g. 'Vanguard 500 Index Fund'. company_name is the trust, class_name the share class.
+  - name: class_ticker
+    entity: investment_company
+    column: class_ticker
+    description: Share class ticker, e.g. 'VFIAX', 'VOO'.
+  - name: nport_variable
+    entity: nport_timeseries
+    column: variable
+    description: Fund-level N-PORT measures (USD). Monthly items cover the three months before reported_date.
+    values:
+      netassets: Net assets.
+      tot_assets: Total assets.
+      tot_liabs: Total liabilities.
+      mon1flowsales: Shares sold in month 1 (mon2, mon3 for the next months).
+      mon1flowredemption: Shares redeemed in month 1.
+      mon1flowreinvestment: Reinvested distributions in month 1.
+      monthlytotreturnmon1: Total return in month 1 (a percent number despite unit USD).
+      netrealizedgainmon1: Net realized gain in month 1.
+      netunrealizedapprmon1: Change in unrealized appreciation in month 1.
+  - name: nport_asset_type
+    entity: nport_investment
+    column: asset_type
+    description: Kind of holding, e.g. Equity-common, Debt, ABS-mortgage, Loan, Derivative-equity, Short-term investment vehicle.
+
+  # ---- insiders ----
+  - name: insider_ticker
+    entity: form4_security
+    column: issuer_trading_symbol
+    description: Ticker of the company whose shares were traded, e.g. 'AAPL'.
+  - name: transaction_type
+    entity: form4_security
+    column: transaction_type
+    description: >
+      Plain-language Form 4 transaction code. Most common: 'Open market or
+      private sale of non-derivative or derivative security' (code S, 3.3M),
+      'Grant, award or other acquisition' (A, 2.8M), 'Exercise or conversion
+      of derivative security exempted' (M, 2.3M), 'Open market or private
+      purchase of non-derivative or derivative security' (P, 1.0M), 'Payment
+      of exercise price or tax liability by delivering or withholding
+      securities ...' (F, 867k), 'Bona fide gift' (G). NULL on holdings lines.
+  - name: transaction_date
+    entity: form4_security
+    column: transaction_date
+    type: date
+  - name: insider_name
+    entity: form4_reporting_owner
+    column: reporting_owner_name
+    description: Insider's name as filed, last name first, e.g. 'Cook Timothy D'.
+  - name: insider_form_type
+    entity: insider_filing_line
+    column: form_type
+    values:
+      "3": Initial statement of holdings on becoming an insider.
+      "4": Change in ownership (trades), filed within two business days.
+      "5": Annual statement of changes not reported on Form 4.
+  - name: form144_filed_date
+    entity: form144_notice
+    column: filed_date
+    type: date
+  - name: form144_issuer
+    entity: form144_notice
+    column: issuer_name
+    description: Company whose stock is to be sold, upper case ('APPLE INC.').
+
+metrics:
+  - name: company_revenue
+    entity: revenue
+    expression: SUM(value)
+    filters: ["business_segment IS NULL", "geo_name IS NULL"]
+    unit: USD
+    additivity: Sums across companies for one period. Never add ANNUAL and QUARTERLY rows, or segment rows to totals.
+    description: Total reported revenue. Add frequency = 'ANNUAL' or 'QUARTERLY'.
+  - name: institutional_holding_value
+    entity: sec_13f_holding
+    expression: SUM(market_value)
+    filters: ["putcall IS NULL"]
+    unit: USD
+    additivity: Sums across holdings and managers within one quarter (join sec_13f_filing, submission_type = '13F-HR'). Never sum across quarters.
+    description: Market value of 13F holdings.
+  - name: adviser_aum
+    entity: adviser_timeseries
+    expression: SUM(TRY_TO_NUMBER(value))
+    filters: ["variable = 'Item5F@Q5F2C'"]
+    unit: USD
+    additivity: Sums across advisers (latest filing of each).
+    description: Regulatory assets under management.
+  - name: fund_net_assets
+    entity: nport_timeseries
+    expression: SUM(value)
+    filters: ["variable = 'netassets'"]
+    unit: USD
+    additivity: Sums across funds for one reporting date; take each fund's latest filing.
+    description: Net assets of funds.
+  - name: insider_sale_value
+    entity: form4_security
+    expression: SUM(transaction_shares * transaction_price_per_share)
+    filters: ["transaction_type = 'Open market or private sale of non-derivative or derivative security'", "security_type = 'Non-derivative'"]
+    unit: USD
+    additivity: Sums across trades, insiders and dates.
+    description: Dollar value of insider open-market sales.
+
+verified_queries:
+  - question: What was Apple's annual revenue for each fiscal year since 2020?
+    sql: |
+      SELECT fiscal_year, period_end_date, value AS revenue_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_METRICS_TIMESERIES
+      WHERE cik = '0000320193' AND frequency = 'ANNUAL'
+        AND business_segment IS NULL AND geo_name IS NULL
+        AND fiscal_year >= 2020
+      ORDER BY period_end_date
+  - question: How did Apple's revenue split by segment in fiscal 2025?
+    sql: |
+      SELECT variable_name, business_segment, value AS revenue_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_METRICS_TIMESERIES
+      WHERE cik = '0000320193' AND frequency = 'ANNUAL'
+        AND period_end_date = '2025-09-27'
+        AND business_segment IS NOT NULL
+      ORDER BY value DESC
+  - question: Which institutions held the most NVIDIA shares by value in 2025 Q3?
+    sql: |
+      SELECT f.filing_manager_name, SUM(h.market_value) AS market_value_usd,
+             SUM(h.number_of_shares) AS shares
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_13F_ATTRIBUTES h
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_13F_INDEX f ON f.adsh = h.adsh
+      WHERE h.primary_ticker = 'NVDA' AND h.putcall IS NULL
+        AND f.submission_type = '13F-HR'
+        AND f.reporting_period_year = 2025 AND f.reporting_period_quarter = 3
+      GROUP BY f.filing_manager_name
+      ORDER BY market_value_usd DESC
+      LIMIT 10
+  - question: Which investment advisers manage the most assets?
+    sql: |
+      SELECT a.company_name, TRY_TO_NUMBER(t.value) AS aum_usd, t.date AS as_of_filing
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_INVESTMENT_ADVISERS_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_INVESTMENT_ADVISERS_INDEX a
+        ON a.crd_number = t.crd_number
+      WHERE t.variable = 'Item5F@Q5F2C'
+      ORDER BY aum_usd DESC NULLS LAST
+      LIMIT 10
+  - question: What are the 10 largest holdings of the Vanguard 500 Index Fund in its latest N-PORT filing?
+    sql: |
+      WITH latest AS (
+        SELECT adsh, reported_date
+        FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_NPORT_FILING_INDEX
+        WHERE series_id = 'S000002839'
+        QUALIFY ROW_NUMBER() OVER (ORDER BY reported_date DESC, timestamp_accepted DESC) = 1
+      )
+      SELECT l.reported_date, i.issuer_name, i.investment_value AS value_usd,
+             i.percent_of_fund_net_assets AS share_of_fund
+      FROM latest l
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_NPORT_INVESTMENTS_INDEX i ON i.adsh = l.adsh
+      ORDER BY i.investment_value DESC
+      LIMIT 10
+  - question: Which registered funds held the most Twilio (TWLO) shares as of June 2026?
+    sql: |
+      -- Each fund's latest disclosure within the last 3 months (funds report in
+      -- different months); amendments replace originals (latest accepted wins).
+      WITH f AS (
+        SELECT adsh, series_id, series_name, filer_name, reported_date
+        FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_NPORT_FILING_INDEX
+        WHERE reported_date BETWEEN '2026-04-01' AND '2026-06-30'
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY series_id
+                                   ORDER BY reported_date DESC, timestamp_accepted DESC) = 1
+      )
+      SELECT f.series_name, f.filer_name, f.reported_date,
+             SUM(i.investment_balance) AS shares, SUM(i.investment_value) AS value_usd
+      FROM f
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_NPORT_INVESTMENTS_INDEX i ON i.adsh = f.adsh
+      WHERE i.issuer_lei = '5493004W8TRGD63APX93' AND i.asset_type = 'Equity-common'
+        AND i.investment_balance_measure = 'Number of shares' AND i.payoff_profile = 'Long'
+      GROUP BY ALL
+      ORDER BY shares DESC
+      LIMIT 10
+  - question: Which fund and trust does the ticker VFIAX belong to?
+    sql: |
+      SELECT class_ticker, class_name, series_id, series_name, company_name, cik
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_INVESTMENT_COMPANY_INDEX
+      WHERE class_ticker = 'VFIAX' AND reported_year = '2026-12-31'
+  - question: Which Apple insiders sold shares on the open market in 2026, and for how much?
+    sql: |
+      WITH owners AS (
+        SELECT adsh, LISTAGG(DISTINCT reporting_owner_name, '; ') AS insiders
+        FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_FORM4_REPORTING_OWNERS_INDEX
+        WHERE issuer_trading_symbol = 'AAPL' AND reported_period_date >= '2026-01-01'
+        GROUP BY adsh
+      )
+      SELECT o.insiders, COUNT(*) AS sales,
+             SUM(s.transaction_shares) AS shares,
+             SUM(s.transaction_shares * s.transaction_price_per_share) AS value_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_FORM4_SECURITIES_INDEX s
+      JOIN owners o ON o.adsh = s.adsh
+      WHERE s.issuer_trading_symbol = 'AAPL'
+        AND s.transaction_date BETWEEN '2026-01-01' AND CURRENT_DATE
+        AND s.transaction_type = 'Open market or private sale of non-derivative or derivative security'
+        AND s.security_type = 'Non-derivative'
+      GROUP BY o.insiders
+      ORDER BY value_usd DESC
+  - question: When did Apple file its recent 10-K and 10-Q reports?
+    sql: |
+      SELECT form_type, filed_date, fiscal_year, fiscal_period, adsh
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_CORPORATE_REPORT_INDEX
+      WHERE cik = '0000320193' AND form_type IN ('10-K', '10-Q')
+      ORDER BY filed_date DESC
+      LIMIT 6
+  - question: Which Apple insiders filed Form 144 notices of planned sales in 2026?
+    sql: |
+      SELECT filed_date, filer_name, ARRAY_TO_STRING(reporting_owner_relationship, ', ') AS relationship,
+             transaction_shares AS shares_to_sell, aggregate_market_value, sale_date
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_FORM144_SECURITIES_INFO_INDEX
+      WHERE issuer_cik = '0000320193' AND filed_date >= '2026-01-01'
+      ORDER BY filed_date DESC
+  - question: Which companies had the most Form 144 planned-sale notices in 2026?
+    sql: |
+      SELECT issuer_name, COUNT(DISTINCT adsh) AS notices, MEDIAN(aggregate_market_value) AS median_planned_value
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_FORM144_SECURITIES_INFO_INDEX
+      WHERE filed_date BETWEEN '2026-01-01' AND '2026-12-31'
+      GROUP BY issuer_name
+      ORDER BY notices DESC
+      LIMIT 10

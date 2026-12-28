@@ -1,0 +1,199 @@
+domain: markets
+description: >
+  Daily US stock and ETF prices and Nasdaq volume by ticker (2018-05 to 2026-09),
+  and daily foreign exchange rates for currency pairs (1940 to 2026-09).
+synonyms: [stock prices, share prices, equities, ETF prices, trading volume, exchange rates, FX, currency rates]
+
+entities:
+  - name: stock_price
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.STOCK_PRICE_TIMESERIES
+    primary_key: [ticker, variable, date]
+    description: >
+      One row per ticker, variable and trading day (173.5M rows, 23,725 tickers,
+      2018-05-01 to 2026-09-22, about 11,700 tickers a day). [ticker, variable,
+      date] is unique. There are no plain open/close variables: see
+      stock_variable for the nine codes. Always filter on one variable before
+      aggregating. Tickers are reused over time and there is no company_id or
+      CIK column; to link to SEC filers, match ticker to
+      SEC_13F_ATTRIBUTES.primary_ticker or SEC_INVESTMENT_COMPANY_INDEX.class_ticker
+      (sec domain), knowing a ticker can map to more than one security.
+  - name: fx_rate
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FX_RATES_TIMESERIES
+    primary_key: [variable, date]
+    description: >
+      One row per currency pair and day (48.9M rows, 26,397 pairs, 168
+      currencies, 1940 to 2026-09-22, mostly weekdays). variable names the pair
+      as base_quote in lower case (e.g. 'usd_eur'), and value is units of quote
+      currency per one unit of base currency (eur_usd 1.149 means 1 EUR = 1.149 USD).
+      Only about 77 pairs a day are published quotes (mostly ECB, against EUR or
+      USD); the other ~2,500 are derived inverses or crosses (see fx_rate_type).
+
+relationships: []
+
+dimensions:
+  # ---- stocks ----
+  - name: stock_variable
+    entity: stock_price
+    column: variable
+    description: >
+      Which measure a row holds. Despite the names, pre-market_open is the
+      regular-session open (event_timestamp_utc 13:30 UTC = 9:30 ET) and
+      post-market_close is the regular-session close (20:00 UTC = 4:00 PM ET).
+      Prices are in USD. Adjusted variables are corrected for splits and
+      dividends; use them for returns over time, unadjusted for the quoted price on a day.
+      Caution: post-market_close can carry an after-hours move. On 2026-04-30
+      (earnings after the bell) TWLO's is 174.60, while funds valued TWLO at
+      about 148 that day (the 4 PM price). To check a reported value against a
+      day's price, use the all-day_low to all-day_high range.
+    values:
+      post-market_close: Closing price (unadjusted). The usual "price" or "close".
+      post-market_close_adjusted: Closing price adjusted for splits and dividends. Use for returns.
+      pre-market_open: Opening price (unadjusted).
+      pre-market_open_adjusted: Opening price, adjusted.
+      all-day_high: Highest price of the day, including extended hours (unadjusted).
+      all-day_high_adjusted: Highest price of the day, adjusted.
+      all-day_low: Lowest price of the day, including extended hours (unadjusted).
+      all-day_low_adjusted: Lowest price of the day, adjusted.
+      nasdaq_volume: Shares traded on Nasdaq venues only, not consolidated volume across all exchanges.
+  - name: stock_variable_name
+    entity: stock_price
+    column: variable_name
+    description: Readable label of the variable, e.g. 'Post-Market Close Adjusted'. Filter on variable instead.
+  - name: ticker
+    entity: stock_price
+    column: ticker
+    description: Exchange ticker in upper case, e.g. 'AAPL', 'SPY'.
+  - name: trade_date
+    entity: stock_price
+    column: date
+    type: date
+    description: Trading day. No rows on weekends and market holidays. The latest date is 2026-09-22.
+  - name: asset_class
+    entity: stock_price
+    column: asset_class
+    description: >
+      Kind of security. On a recent day: Equity 6,268 tickers, ETF-Index Fund
+      Shares 4,650, Closed-End Funds 308, Global Shares 174, REIT 123, Common
+      Shares 72, and small groups (Commodity Based Trust Shares, Exchange
+      Traded Notes, Equity Units, Preferred Trust Securities, ...).
+  - name: primary_exchange
+    entity: stock_price
+    column: primary_exchange_code
+    description: Listing exchange of the ticker.
+    values:
+      NAS: Nasdaq (5,185 tickers)
+      NYS: New York Stock Exchange (2,784)
+      PSE: NYSE Arca, mostly ETFs (2,301)
+      BAT: Cboe BZX (BATS) (1,127)
+      ASE: NYSE American (282)
+      XXX: Unlisted (2)
+  - name: event_time
+    entity: stock_price
+    column: event_timestamp_utc
+    type: timestamp
+    description: Time of the open or close print in UTC. NULL for high, low and volume rows.
+
+  # ---- foreign exchange ----
+  - name: fx_pair
+    entity: fx_rate
+    column: variable
+    description: Pair code base_quote in lower case, e.g. 'eur_usd', 'usd_jpy', 'gbp_usd'. variable_name reads 'EUR/USD Exchange Rate'.
+  - name: base_currency
+    entity: fx_rate
+    column: base_currency_id
+    description: ISO code of the base currency, e.g. 'USD'. base_currency_name holds the name.
+  - name: quote_currency
+    entity: fx_rate
+    column: quote_currency_id
+    description: ISO code of the quote currency, e.g. 'EUR'. quote_currency_name holds the name.
+  - name: fx_date
+    entity: fx_rate
+    column: date
+    type: date
+    description: Rate date, mostly weekdays. The latest date is 2026-09-22.
+  - name: fx_rate_type
+    entity: fx_rate
+    column: provenance:rate_type::string
+    description: >
+      How the rate was obtained, from the provenance OBJECT column (which also
+      holds source, e.g. 'ECB', and the legs of a cross).
+    values:
+      Published Quote: Quoted by the source (~77 pairs a day, mostly EUR or USD base).
+      Derived Inverse: 1 / a published quote (e.g. usd_eur from eur_usd).
+      Derived Cross: Computed through a third currency, usually EUR (~2,400 pairs a day).
+
+metrics:
+  - name: closing_price
+    entity: stock_price
+    expression: value
+    filters: ["variable = 'post-market_close'"]
+    unit: USD per share
+    additivity: Not additive. One value per ticker per day; average or take the last value over time.
+    description: The quoted closing price.
+  - name: adjusted_closing_price
+    entity: stock_price
+    expression: value
+    filters: ["variable = 'post-market_close_adjusted'"]
+    unit: USD per share
+    additivity: Not additive.
+    description: Closing price adjusted for splits and dividends. Use it to compute returns.
+  - name: nasdaq_volume
+    entity: stock_price
+    expression: SUM(value)
+    filters: ["variable = 'nasdaq_volume'"]
+    unit: shares
+    additivity: Sums across days and tickers. Covers Nasdaq venues only.
+    description: Shares traded on Nasdaq venues.
+  - name: exchange_rate
+    entity: fx_rate
+    expression: value
+    unit: quote currency per 1 base currency
+    additivity: Not additive. Average over time for a period rate.
+    description: Exchange rate of the pair on a day.
+
+verified_queries:
+  - question: What was Apple's closing price on each of the last 5 trading days?
+    sql: |
+      SELECT date, value AS close_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.STOCK_PRICE_TIMESERIES
+      WHERE ticker = 'AAPL' AND variable = 'post-market_close'
+      ORDER BY date DESC
+      LIMIT 5
+  - question: What were the total returns of SPY, QQQ and AAPL in 2025, using adjusted closes?
+    sql: |
+      SELECT ticker,
+             MAX_BY(value, date) / MIN_BY(value, date) - 1 AS total_return_2025
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.STOCK_PRICE_TIMESERIES
+      WHERE ticker IN ('SPY', 'QQQ', 'AAPL')
+        AND variable = 'post-market_close_adjusted'
+        AND date BETWEEN '2024-12-31' AND '2025-12-31'
+      GROUP BY ticker
+      ORDER BY total_return_2025 DESC
+  - question: Which 10 equities had the highest Nasdaq volume on the latest trading day?
+    sql: |
+      SELECT ticker, value AS nasdaq_volume
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.STOCK_PRICE_TIMESERIES
+      WHERE variable = 'nasdaq_volume' AND asset_class = 'Equity'
+        AND date = (SELECT MAX(date)
+                    FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.STOCK_PRICE_TIMESERIES
+                    WHERE ticker = 'AAPL')
+      ORDER BY value DESC
+      LIMIT 10
+  - question: What was the monthly average EUR/USD rate in 2026?
+    sql: |
+      SELECT DATE_TRUNC('month', date) AS month, AVG(value) AS usd_per_eur
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FX_RATES_TIMESERIES
+      WHERE variable = 'eur_usd' AND date >= '2026-01-01'
+      GROUP BY month
+      ORDER BY month
+  - question: How many US dollars was one unit of each major currency worth on the latest date?
+    sql: |
+      SELECT base_currency_id, base_currency_name, value AS usd_per_unit,
+             provenance:rate_type::string AS rate_type
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FX_RATES_TIMESERIES
+      WHERE quote_currency_id = 'USD'
+        AND base_currency_id IN ('EUR', 'GBP', 'JPY', 'CNY', 'CAD', 'CHF')
+        AND date = (SELECT MAX(date)
+                    FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FX_RATES_TIMESERIES
+                    WHERE variable = 'eur_usd')
+      ORDER BY base_currency_id

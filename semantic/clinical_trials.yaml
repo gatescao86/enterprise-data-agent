@@ -1,0 +1,218 @@
+domain: clinical_trials
+connection: clinical # a second Snowflake account: never join these tables with the public data
+description: >
+  Clinical trials registered on ClinicalTrials.gov (about 617,000, every year
+  to date, refreshed daily): status, phase, sponsor, enrollment, dates,
+  conditions (with MeSH terms), interventions, results, and 3.5M trial sites
+  with city, state and coordinates. Also searchable by meaning with the
+  search_clinical_trials tool.
+synonyms: [clinical trials, trials, studies, ClinicalTrials.gov, NCT, drug development, pipeline, sponsors, trial sites, phase 3, recruiting trials]
+
+# How to use it:
+# - search_clinical_trials finds trials by meaning ("GLP-1 agonists in
+#   adolescents"). Use it to find specific trials and to learn the right terms.
+# - run_sql on the tables below for counts, breakdowns, trends and exact
+#   filters. To count trials on a condition, use MeSH terms (study_condition),
+#   not free text: CONDITIONS is whatever the sponsor typed.
+# - These tables live in a separate Snowflake account from every other
+#   domain. One SQL query can't mix them with census, FEMA or other public
+#   tables: query each, save_as, and combine in run_python.
+
+entities:
+  - name: study
+    table: CLINICAL_TRIALS_RESEARCH_DATABASE.SHARE.STUDIES
+    primary_key: nct_id
+    description: >
+      One row per trial (616,910). The table to use for counting and
+      describing trials. nct_id (e.g. NCT05743244) is unique; study_url links
+      to its ClinicalTrials.gov page. START_YEAR has junk outliers (1900,
+      2099): filter to a sensible range.
+  - name: study_condition
+    table: CLINICAL_TRIALS_RESEARCH_DATABASE.SHARE.STUDY_CONDITIONS
+    primary_key: [nct_id, mesh_id]
+    description: >
+      One row per trial and MeSH condition term (4.5M). is_direct = TRUE means
+      the trial lists that term itself; FALSE means a broader heading added
+      above a more specific one (e.g. 'Obesity' for a trial on 'Obesity,
+      Morbid'). For "all trials on X, including subtypes", don't filter
+      is_direct, and COUNT(DISTINCT nct_id).
+  - name: study_sponsor
+    table: CLINICAL_TRIALS_RESEARCH_DATABASE.SHARE.STUDY_SPONSORS
+    primary_key: [nct_id, sponsor_name, sponsor_role]
+    description: >
+      One row per trial and sponsor (982,250): the lead sponsor
+      (sponsor_role = 'lead', one per trial) and collaborators
+      ('collaborator'). Sponsor names are as registered: one company can
+      appear under several spellings (e.g. 'Novo Nordisk A/S').
+  - name: study_site
+    table: CLINICAL_TRIALS_RESEARCH_DATABASE.SHARE.STUDY_SITES
+    primary_key: null # a trial can list the same facility twice
+    description: >
+      One row per trial site (3.5M): facility name, city, state (full name,
+      e.g. 'California', for US sites), country, latitude/longitude, and the
+      site's own recruitment_status. 1.5M sites are in the United States.
+      Use it for maps and "where are trials recruiting" questions.
+  - name: study_detail
+    table: CLINICAL_TRIALS_RESEARCH_DATABASE.CT.CLINICAL_TRIALS_SEARCH_VW
+    primary_key: nct_id
+    description: >
+      One row per trial with the full registry text as VARIANT (JSON)
+      columns: description_module (briefSummary), eligibility_module
+      (eligibilityCriteria), armsinterventions_module (arms and
+      interventions), outcomes_module (primary outcomes),
+      adverseevents_module and baselinecharacteristics_module (results, when
+      posted). Use it to read the details of trials you have already found;
+      select by nct_id, never scan it whole. Read fields with
+      description_module:briefSummary::string.
+
+relationships:
+  - from: study_condition.nct_id
+    to: study.nct_id
+    type: many_to_one
+  - from: study_sponsor.nct_id
+    to: study.nct_id
+    type: many_to_one
+  - from: study_site.nct_id
+    to: study.nct_id
+    type: many_to_one
+  - from: study_detail.nct_id
+    to: study.nct_id
+    type: one_to_one
+
+dimensions:
+  - name: overall_status
+    entity: study
+    column: overall_status
+    description: The trial's status. status_group groups it.
+    values:
+      RECRUITING: Recruiting now (66,876).
+      NOT_YET_RECRUITING: Approved, not started (30,963).
+      ACTIVE_NOT_RECRUITING: Running, enrollment closed (22,765).
+      ENROLLING_BY_INVITATION: Invited participants only (5,434).
+      COMPLETED: Finished (338,636).
+      TERMINATED: Stopped early (35,004).
+      WITHDRAWN: Stopped before enrolling anyone (17,131).
+      SUSPENDED: Paused (1,770).
+      UNKNOWN: Status not verified for over two years (96,249).
+  - name: status_group
+    entity: study
+    column: status_group
+    description: "'Active' (the four recruiting/running statuses), 'Completed', 'Stopped', 'Unknown', 'Expanded access'."
+  - name: phase
+    entity: study
+    column: phase
+    description: >
+      'EARLY_PHASE1', 'PHASE1', 'PHASE1/PHASE2', 'PHASE2', 'PHASE2/PHASE3',
+      'PHASE3', 'PHASE4', 'NA' (device or behavioral trials), NULL
+      (observational studies).
+  - name: phase_group
+    entity: study
+    column: phase_group
+    description: >
+      Phase in five groups, best for charts: 'Early (Ph 0-1/2)', 'Mid (Ph 2-2/3)',
+      'Late (Ph 3)', 'Post-market (Ph 4)', 'Not applicable (device/behavioral)',
+      'Not applicable (observational)'.
+  - name: study_type
+    entity: study
+    column: study_type
+    description: "'INTERVENTIONAL' (treatments assigned) or 'OBSERVATIONAL'; a few 'EXPANDED_ACCESS'."
+  - name: primary_purpose
+    entity: study
+    column: primary_purpose
+    description: TREATMENT, PREVENTION, SUPPORTIVE_CARE, BASIC_SCIENCE, DIAGNOSTIC, SCREENING, ... (NULL for observational).
+  - name: lead_sponsor
+    entity: study
+    column: lead_sponsor_name
+  - name: lead_sponsor_class
+    entity: study
+    column: lead_sponsor_class
+    description: "INDUSTRY (134k), OTHER (universities and hospitals, 443k), NIH, FED, OTHER_GOV, NETWORK, INDIV."
+  - name: condition_mesh_term
+    entity: study_condition
+    column: mesh_term
+    description: A MeSH heading, e.g. 'Obesity', 'Breast Neoplasms', 'Diabetes Mellitus, Type 2' (title case, exact match).
+  - name: conditions_text
+    entity: study
+    column: conditions
+    description: Conditions as the sponsor wrote them, separated by '; '. For display; filter on MeSH terms instead.
+  - name: intervention_types
+    entity: study
+    column: intervention_types
+    description: "Types joined by '|', e.g. 'DRUG', 'DEVICE|OTHER', 'BEHAVIORAL'. Filter with CONTAINS(intervention_types, 'DRUG')."
+  - name: intervention_mesh_terms
+    entity: study
+    column: intervention_mesh_terms
+    description: >
+      ARRAY of MeSH intervention terms, e.g. 'semaglutide', 'Liraglutide', 'Metformin'.
+      The case is inconsistent ('semaglutide' but 'Liraglutide'), so match without case:
+      ARRAY_TO_STRING(intervention_mesh_terms, '|') ILIKE '%semaglutide%'.
+  - name: start_year
+    entity: study
+    column: start_year
+    type: number
+  - name: countries
+    entity: study
+    column: countries
+    description: Countries with sites, separated by '; '. has_us_site is a BOOLEAN shortcut for the US.
+  - name: site_state
+    entity: study_site
+    column: state
+    description: State or region of a site; full US state names (e.g. 'Georgia') when country = 'United States'.
+
+metrics:
+  - name: trial_count
+    entity: study
+    expression: COUNT(DISTINCT nct_id)
+    description: Number of trials. Always COUNT(DISTINCT nct_id) after joining conditions, sponsors or sites.
+  - name: total_enrollment
+    entity: study
+    expression: SUM(enrollment)
+    description: Participants planned (enrollment_type = 'ESTIMATED') or actually enrolled ('ACTUAL').
+  - name: share_with_results
+    entity: study
+    expression: AVG(IFF(has_results, 1, 0))
+    description: Share of trials with results posted on ClinicalTrials.gov (mostly completed, US-regulated trials).
+
+verified_queries:
+  - question: How many obesity trials (including subtypes) are there by phase group and status group?
+    sql: |
+      SELECT s.phase_group, s.status_group, COUNT(DISTINCT s.nct_id) AS trials
+      FROM CLINICAL_TRIALS_RESEARCH_DATABASE.SHARE.STUDIES s
+      JOIN CLINICAL_TRIALS_RESEARCH_DATABASE.SHARE.STUDY_CONDITIONS c ON c.nct_id = s.nct_id
+      WHERE c.mesh_term = 'Obesity'
+      GROUP BY 1, 2
+      ORDER BY 1, 2
+  - question: Which industry sponsors lead the most active phase 2 and 3 obesity trials?
+    sql: |
+      SELECT s.lead_sponsor_name, COUNT(DISTINCT s.nct_id) AS trials, SUM(s.enrollment) AS planned_participants
+      FROM CLINICAL_TRIALS_RESEARCH_DATABASE.SHARE.STUDIES s
+      JOIN CLINICAL_TRIALS_RESEARCH_DATABASE.SHARE.STUDY_CONDITIONS c ON c.nct_id = s.nct_id
+      WHERE c.mesh_term = 'Obesity' AND s.status_group = 'Active'
+        AND s.phase IN ('PHASE2', 'PHASE2/PHASE3', 'PHASE3') AND s.lead_sponsor_class = 'INDUSTRY'
+      GROUP BY 1
+      ORDER BY trials DESC
+      LIMIT 10
+  - question: How many semaglutide trials started each year since 2015?
+    sql: |
+      SELECT start_year, COUNT(*) AS trials
+      FROM CLINICAL_TRIALS_RESEARCH_DATABASE.SHARE.STUDIES
+      WHERE ARRAY_TO_STRING(intervention_mesh_terms, '|') ILIKE '%semaglutide%'
+        AND start_year BETWEEN 2015 AND YEAR(CURRENT_DATE)
+      GROUP BY 1
+      ORDER BY 1
+  - question: In which US states are obesity trials recruiting now?
+    sql: |
+      SELECT t.state, COUNT(DISTINCT t.nct_id) AS recruiting_trials, COUNT(*) AS sites
+      FROM CLINICAL_TRIALS_RESEARCH_DATABASE.SHARE.STUDY_SITES t
+      JOIN CLINICAL_TRIALS_RESEARCH_DATABASE.SHARE.STUDY_CONDITIONS c ON c.nct_id = t.nct_id
+      WHERE c.mesh_term = 'Obesity' AND t.country = 'United States' AND t.recruitment_status = 'RECRUITING'
+      GROUP BY 1
+      ORDER BY recruiting_trials DESC
+  - question: What are the summary, eligibility and primary outcomes of trial NCT05743244?
+    sql: |
+      SELECT nct_id, brief_title,
+             description_module:briefSummary::string AS summary,
+             eligibility_module:eligibilityCriteria::string AS eligibility,
+             outcomes_module:primaryOutcomes AS primary_outcomes
+      FROM CLINICAL_TRIALS_RESEARCH_DATABASE.CT.CLINICAL_TRIALS_SEARCH_VW
+      WHERE nct_id = 'NCT05743244'

@@ -1,0 +1,715 @@
+domain: energy
+description: >
+  US energy and emissions: EIA electricity, petroleum, natural gas and coal
+  statistics (prices, generation, production, trade; hourly grid demand),
+  EPA power plant emissions, daily NRC nuclear reactor status and event
+  reports, greenhouse gas inventories by country and US state (Climate Watch,
+  EDGAR), Our World in Data CO2 and greenhouse gas series by country with
+  per-capita, per-GDP and fuel breakdowns, and USDA world crop and vegetable
+  oil balances.
+synonyms: [EIA, electricity prices, power generation, electricity generation, gasoline prices, oil, crude oil, natural gas, coal, power plants, emissions, CO2, greenhouse gases, CO2 per capita, carbon intensity, Our World in Data, OWID, nuclear, reactors, grid demand, commodities]
+
+entities:
+  # ---- EIA ----
+  - name: eia_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EIA_ENERGY_ATTRIBUTES
+    primary_key: [variable, geo_id, balancing_authority_name, from_balancing_authority_name, to_balancing_authority_name, exporter_geo_id, importer_geo_id]
+    description: >
+      Catalog of EIA series: 687,382 rows for 347,456 variable codes. One code
+      repeats for every place it covers (generation_ng_99_monthly has 64), so
+      a series is a code plus its place, balancing authority or trade
+      partners (that combination is unique when NULLs are treated as equal).
+      Most rows are power-plant detail (306k rows for 13,758 plants, keyed by
+      eia_plant_id). unit and measure here describe timeseries values. Search
+      the common series under eia_variable first, then variable_name ILIKE
+      with report, energy_type and frequency.
+  - name: eia_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EIA_ENERGY_TIMESERIES
+    primary_key: [geo_id, variable, date, balancing_authority_name, from_balancing_authority_name, to_balancing_authority_name, exporter_geo_id, importer_geo_id]
+    description: >
+      One row per series and period: 137.5 million rows, 1859 to 2026-09-14.
+      It carries geo_id and the balancing authority and trade columns itself,
+      so filter it directly: variable + geo_id (+ balancing_authority_name for
+      hourly grid data). Joining eia_attributes on variable alone multiplies
+      rows by the number of places; if you need it, also match geo_id and the
+      other key columns with EQUAL_NULL. date is a TIMESTAMP: month-end at
+      00:00 for monthly data, the hour for hourly data. Latest: monthly
+      2026-08-31, weekly and daily 2026-09-14, annual 2025-12-31. Some
+      monthly series skip months (generation does), so check
+      COUNT(DISTINCT date) before adding months into a year.
+
+  # ---- EPA Clean Air Markets ----
+  - name: epa_cam_plant_unit
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EPA_CAM_PLANT_UNIT_INDEX
+    primary_key: plant_unit_id
+    description: >
+      One row per fossil-fuel generating unit reporting to EPA (6,770 units at
+      1,966 power plants). facility_id is the plant's ORIS code, the same as
+      eia_attributes.eia_plant_id (as text), so EPA emissions and EIA
+      generation can be matched by plant (1,520 plants appear in both).
+      state_code is a postal code: to get the state, join
+      geography.iso_alpha2 = state_code AND geography.level = 'State' (without
+      the level filter 'CA' also matches Canada).
+  - name: epa_cam_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EPA_CAM_ATTRIBUTES
+    primary_key: variable
+    description: >
+      21 series, all listed under the epa_cam_variable dimension, so you
+      rarely need to query this table.
+  - name: epa_cam_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EPA_CAM_TIMESERIES
+    primary_key: null # (plant_unit_id, variable, date, hour) is the grain; too big to prove unique
+    description: >
+      Emissions and operations per unit: 2.3 billion rows, almost all hourly.
+      Use the quarterly series (1995-03-31 to 2026-09-30, one row per unit and
+      quarter, hour NULL) unless hours are needed, and always filter variable
+      and a date range. Hourly rows have hour 0-23 and can be slightly
+      negative after bias adjustment.
+
+  # ---- Greenhouse gas inventories ----
+  - name: climate_watch_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.CLIMATE_WATCH_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Catalog of 9,909 Climate Watch series. Most are model scenarios
+      (scenario set, e.g. 'Business as Usual'); the historical inventories
+      have scenario NULL and are listed under climate_watch_source.
+  - name: climate_watch_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.CLIMATE_WATCH_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      One row per series, place and year (December 31), 1850 to 2025. Places:
+      208 countries, 51 US states (US State Inventory and California series
+      only), and groups such as 'countryGroup/WORLD', 'countryGroup/EU' and
+      'countryGroup/OECD'. Find the variable in climate_watch_attributes first.
+  - name: edgar_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EUROPEAN_COMMISSION_EDGAR_ATTRIBUTES
+    primary_key: variable
+    description: >
+      485 EDGAR emission series: one gas measure x one IPCC sector x annual or
+      monthly. Units are metric tons (of CO2 equivalent for the GWP measures).
+      There is no all-sector total series; see edgar_ipcc_industry for how to
+      add sectors without double counting.
+  - name: edgar_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EUROPEAN_COMMISSION_EDGAR_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      One row per series, country and period: 221 countries (no states, no
+      world total), annual 1970 to 2025 (December 31) and monthly 1970-01 to
+      2025-12 (month-end).
+  - name: owid_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OUR_WORLD_IN_DATA_ATTRIBUTES
+    primary_key: variable
+    description: >
+      226 Our World in Data series, mostly emissions: CO2 (89, by fuel, per
+      capita, per GDP, consumption-based, embedded in trade), total GHG,
+      methane and nitrous oxide, plus energy supply, population, GDP and some
+      food and land series. Variable codes are lower-case names cut at 60
+      characters ('annual_co2_emissions_per_capita').
+  - name: owid_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OUR_WORLD_IN_DATA_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      2.97M values, annual (December 31), some back to 1750 and a few odd
+      early dates, through 2025. 244 countries plus continents
+      ('continent/AS') and groups ('countryGroup/WORLD', 'countryGroup/EU28',
+      'countryGroup/OECD', 'countryGroup/G20'). Shares are stored as
+      fractions (0.09 = 9%) even when the unit says Percent; check before
+      formatting. Don't add groups to countries.
+
+  # ---- NRC nuclear reactors ----
+  - name: nrc_reactor
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NRC_REACTOR_INDEX
+    primary_key: unit_name
+    description: >
+      One row per power reactor (108, in NRC regions 1 to 4), e.g. 'BYRON 1',
+      'CALLAWAY'. There is no state or geo_id. last_report_date is not
+      reliable (it shows today); the status data ends 2026-09-14.
+  - name: nrc_reactor_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NRC_REACTOR_ATTRIBUTES
+    primary_key: variable
+    description: Five daily status series, all listed under nrc_reactor_variable.
+  - name: nrc_reactor_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NRC_REACTOR_TIMESERIES
+    primary_key: [unit_name, variable, date]
+    description: >
+      Daily status per reactor, 1999-01-01 to 2026-09-14 (95 reactors report
+      in 2026). value is TEXT for every series: use TRY_TO_NUMBER(value) for
+      POWER_LEVEL and SCRAMS_24HR.
+  - name: nrc_event_notification
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NRC_EVENT_NOTIFICATION
+    primary_key: event_number
+    description: >
+      One row per event reported to the NRC (12,335, notified 2002-09-29 to
+      2026-09-03): power reactors (rx_type and unit_info set, about half) and
+      materials, hospital and fuel-facility licensees. Use notification_date
+      for time periods: event_date has typos (1983, 2103). Leave out
+      retracted = TRUE (949 rows). facility is free text ('Dresden', 'Saint
+      Lucie') and does not reliably match nrc_reactor.unit_name. state is a
+      postal code.
+
+  # ---- USDA ----
+  - name: usda_commodities_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_AGRICULTURE_COMMODITIES_ATTRIBUTES
+    primary_key: variable
+    description: >
+      1,104 USDA series for 99 commodity types (corn, wheat, soybeans,
+      vegetable oils, cotton, meat, dairy, ...). Two datasets, told apart by
+      the code: 'PSD-...' = annual supply and use balance per country (752
+      series), 'ESR_...' = weekly US export sales by destination country (352).
+  - name: usda_commodities_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_AGRICULTURE_COMMODITIES_TIMESERIES
+    primary_key: [geo_id, variable, date, marketing_year]
+    description: >
+      One row per series, country and period (207 countries). For PSD series
+      the year key is marketing_year (TEXT, '1960' to '2026'); their date is
+      only the month the figure was published, and calendar_year is a
+      placeholder for both datasets, so ignore both. For ESR series, date is
+      the week ending (1998-12-17 to 2026-09-10) and geo_id is the buyer
+      country. PSD values are whole metric tons, not thousands (US soybean
+      oil production, 2024 marketing year = 13,253,000).
+
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: >
+      Names and levels for geo_ids: 'country/USA', 'geoId/48' = Texas,
+      'padDistrict/01' = PADD 1 (East Coast), 'ngRegion/R48' = a natural gas
+      storage region, 'geoId/3651000' = New York City. iso_alpha2 holds postal
+      and country codes; always filter level with it.
+
+relationships:
+  - from: owid_timeseries.variable
+    to: owid_attributes.variable
+    type: many_to_one
+  - from: owid_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: eia_timeseries.variable
+    to: eia_attributes.variable
+    type: many_to_many # also match geo_id and the other key columns
+    cardinality_basis: observed
+  - from: eia_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+  - from: epa_cam_timeseries.plant_unit_id
+    to: epa_cam_plant_unit.plant_unit_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched units
+  - from: epa_cam_timeseries.variable
+    to: epa_cam_attributes.variable
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched variables
+  - from: climate_watch_timeseries.variable
+    to: climate_watch_attributes.variable
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched variables
+  - from: climate_watch_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+  - from: edgar_timeseries.variable
+    to: edgar_attributes.variable
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched variables
+  - from: edgar_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+  - from: nrc_reactor_timeseries.unit_name
+    to: nrc_reactor.unit_name
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched units
+  - from: nrc_reactor_timeseries.variable
+    to: nrc_reactor_attributes.variable
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched variables
+  - from: usda_commodities_timeseries.variable
+    to: usda_commodities_attributes.variable
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched variables
+  - from: usda_commodities_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched geo_ids
+
+dimensions:
+  # ---- EIA ----
+  - name: eia_variable
+    entity: eia_timeseries
+    column: variable
+    description: >
+      Common series. <sector> is all_sectors, residential, commercial,
+      industrial, transportation or other. Filter geo_id too: 'country/USA',
+      a state ('geoId/06'), or a census division.
+    values:
+      average_price_of_electricity_to_ultimate_customers_<sector>: Average retail electricity price, in CENTS per kWh (monthly, 2001 on; US, states, census divisions).
+      megawatt-hours_sold_to_ultimate_customers_<sector>: Retail electricity sales, stored in kWh despite the name (divide by 1e9 for TWh).
+      revenue_from_sales_to_ultimate_customers_<sector>: Retail electricity revenue, USD.
+      number_of_ultimate_customers_<sector>: Number of electricity customers.
+      generation_<fuel>_99_monthly: >-
+        Utility-scale net generation, all sectors, in THOUSAND MWh (monthly,
+        2001 on; US, states, census divisions). Fuels: all, ng (natural gas),
+        col (coal), nuc (nuclear), wnd (wind), sun (solar), hyc (hydro), pet
+        (petroleum), geo, bio, ... Totals overlap (all, fos, ren, aor, cow, sun
+        vs spv): never sum fuel codes. Months are missing here and there, and
+        not the same ones for every fuel (the US 'all' total lacks Nov-Dec
+        2022, Jun and Nov 2024, Feb 2025), so summing months undercounts a
+        year. For fuel shares keep only months every series in the comparison
+        has (see the verified query); for yearly totals use
+        net_generation_all_sectors.
+      net_generation_all_sectors: >-
+        Total net generation for a full year, in MWh (annual, 2008 to 2025;
+        US and states). US 2024 = 4,309 TWh. No fuel split.
+      regular_all_formulations_retail_gasoline_prices_usd_per_gallon_weekly: Regular gasoline pump price, USD per gallon (weekly, 1990 on; US, some states and cities). Other grades follow the same pattern.
+      no_2_diesel_retail_prices_usd_per_gallon_weekly: Diesel pump price, USD per gallon (weekly; US).
+      field_production_of_crude_oil_mbbl_per_day_monthly: Crude oil production, thousand barrels per day (monthly; US, states, PADDs).
+      wtipuus_monthly: WTI crude oil price, USD per barrel (monthly, 1990 on; Short-Term Energy Outlook).
+      brepuus_monthly: Brent crude oil price, USD per barrel (monthly; Short-Term Energy Outlook).
+      nghhuus_monthly: Henry Hub natural gas price, USD per million Btu (monthly; Short-Term Energy Outlook).
+      natural_gas_working_underground_storage_bcf_weekly: Gas in storage, billion cubic feet (weekly; by storage region 'ngRegion/...').
+      d_hourly: Hourly electricity demand, MWh, per grid operator (Form 930, 2019 on). Filter balancing_authority_name, e.g. 'ERCO - Electric Reliability Council of Texas, Inc.', 'CISO - California Independent System Operator', 'PJM - PJM Interconnection, LLC', 'US48 - United States Lower 48'.
+      df_hourly: Day-ahead demand forecast, MWh per hour (Form 930).
+      ng_hourly: Net generation, MWh per hour, per grid operator (Form 930). generation_<fuel>_hourly splits it by fuel.
+  - name: eia_report
+    entity: eia_attributes
+    column: report
+    description: Source dataset. Filter it when searching the catalog.
+    values:
+      EIA Electric Power Operations for Individual Power Plants: Per-plant monthly generation and fuel use (306k series, eia_plant_id set).
+      EIA Electric Power Operational Data: Generation, fuel use, receipts and stocks by state and fuel (266k).
+      EIA petroleum gas survey data: Petroleum and propane production, stocks, trade and prices (86k).
+      EIA Coal Survey: Coal exports and imports, by partner country (15k).
+      EIA Coal Shipments to Plants: Coal delivered to power plants (5.6k).
+      EIA natural gas survey data: Natural gas production, consumption, storage, trade and prices (4k).
+      Electricity Retail Sales: Retail prices, sales, revenue and customers by state and sector (1.5k).
+      EIA Short-Term Energy Outlook: Macro energy series, including WTI, Brent and Henry Hub prices (1.5k). Regional series also have geo_id 'country/USA'; the region is in the name.
+      EIA Form 930: Hourly grid demand, generation and interchange per balancing authority (1.3k).
+      Electricity State-Level Summary Data: Annual state profile (capacity, generation, emissions, price).
+      Coal Production Survey: Coal production.
+  - name: eia_energy_type
+    entity: eia_attributes
+    column: energy_type
+    description: "'Electricity' (84% of series), 'Petroleum', 'Coal', 'Natural Gas', 'Short-Term Energy Outlook'."
+  - name: eia_frequency
+    entity: eia_attributes
+    column: frequency
+    description: "'Monthly' (95%), 'Annual', 'Quarterly', 'Hourly', 'Weekly', 'Daily'. Never mix frequencies in one sum."
+  - name: eia_measure
+    entity: eia_attributes
+    column: measure
+    description: What the series measures, e.g. 'Net Generation', 'Price', 'Sales', 'Exports', 'Imports', 'Ending Stocks', 'Retail Sales' (prices, for petroleum), 'Field Production'.
+  - name: eia_unit
+    entity: eia_attributes
+    column: unit
+    description: >
+      Unit of the timeseries value. Check it before converting: 'Thousand
+      MWh', 'MWh', 'Cents Per Kilowatt-Hour', 'Kilowatt Hours', 'MBBL per day'
+      (thousand barrels per day), 'USD per gallon', 'MMCF', 'Thousand Short
+      Tons', 'Percent', ...
+  - name: eia_balancing_authority
+    entity: eia_timeseries
+    column: balancing_authority_name
+    description: Grid operator for Form 930 hourly series ('CODE - Name'); NULL for state and national series.
+  - name: eia_date
+    entity: eia_timeseries
+    column: date
+    type: date
+    description: TIMESTAMP. Month-end at 00:00 for monthly series; use DATE_TRUNC to group hourly data.
+
+  # ---- EPA Clean Air Markets ----
+  - name: epa_cam_variable
+    entity: epa_cam_timeseries
+    column: variable
+    description: >
+      Each quarterly series has an hourly twin ending _hourly (gross load is
+      gross_load_mw_hourly). Masses are short tons quarterly but lbs hourly
+      for SO2 and NOx.
+    values:
+      co2_mass_short_tons_quarterly: CO2 emitted, short tons.
+      so2_mass_short_tons_quarterly: SO2 emitted, short tons.
+      nox_mass_short_tons_quarterly: NOx emitted, short tons.
+      co2_rate_short_tons_per_mmbtu_quarterly: CO2 per unit of heat input (a rate, not additive).
+      so2_rate_lbs_per_mmbtu_quarterly: SO2 per unit of heat input (a rate).
+      nox_rate_lbs_per_mmbtu_quarterly: NOx per unit of heat input (a rate).
+      gross_load_mwh_quarterly: Electricity generated, gross MWh.
+      heat_input_mmbtu_quarterly: Fuel heat burned, mmBtu.
+      operating_time_hours_quarterly: Hours operated.
+      operating_hours_count_quarterly: Count of hours with any operation.
+      steam_load_1000_lb_hr_quarterly: Steam produced.
+  - name: epa_facility_name
+    entity: epa_cam_plant_unit
+    column: facility_name
+    description: Plant name, e.g. 'W A Parish', 'Barry'. A plant has several units; group by facility_id.
+  - name: epa_latitude
+    entity: epa_cam_plant_unit
+    column: latitude
+    description: Plant latitude (FLOAT, degrees), for point maps with epa_longitude. The same for every unit of a plant (take MAX per facility_id); NULL on 75 units.
+  - name: epa_longitude
+    entity: epa_cam_plant_unit
+    column: longitude
+    description: Plant longitude (FLOAT, degrees, negative in the US).
+  - name: epa_primary_fuel
+    entity: epa_cam_plant_unit
+    column: primary_fuel_info
+    description: "'Pipeline Natural Gas' (3,882 units), 'Coal' (1,158), 'Diesel Oil', 'Natural Gas', 'Residual Oil', 'Process Gas', 'Wood', ... NULL on 591."
+  - name: epa_operating_status
+    entity: epa_cam_plant_unit
+    column: operating_status
+    description: "'Operating', 'Retired', 'Future', 'Long-term Cold Storage', 'Cancelled', or 'Operating (Retired mm/dd/yyyy)' for units retired since. Use operating_status = 'Operating' for units running now."
+  - name: epa_unit_type
+    entity: epa_cam_plant_unit
+    column: unit_type
+    description: "'Combustion turbine', 'Combined cycle', boiler types ('Dry bottom wall-fired boiler', 'Tangentially-fired', ...)."
+  - name: epa_state_code
+    entity: epa_cam_plant_unit
+    column: state_code
+    description: Two-letter postal code ('TX'). 52 values, including DC and Puerto Rico.
+  - name: epa_cam_date
+    entity: epa_cam_timeseries
+    column: date
+    type: date
+    description: Quarter end for quarterly series (1995-03-31 to 2026-09-30); the day for hourly series, with hour 0-23.
+
+  # ---- Greenhouse gas inventories ----
+  - name: climate_watch_source
+    entity: climate_watch_attributes
+    column: source
+    description: >
+      Who produced the series. Historical inventories (scenario NULL) are
+      below; every other source is a model or projection: filter scenario.
+    values:
+      Climate Watch: Country GHG emissions by sector and gas, 1990 to 2023 (57 series, codes end _climate_watch, e.g. total_excluding_lulucf_all_ghg_climate_watch). The default for country totals.
+      US State Inventory: US state GHG emissions by sector and gas, 1990 to 2022 (30 series, codes end _us, e.g. total_excluding_lucf_all_ghg_us).
+      Postdam Institute For Climate Impact Research: PIK long history by country, 1850 to 2024.
+      Global Carbon Project: Fossil CO2 by country, 1960 to 2024.
+      United Nations Framework Convention on Climate Change Annex I Parties/Countries: Official reports of developed countries, 1990 to 2021.
+      United Nations Framework Convention on Climate Change Non-Annex I Parties/Countries: Official reports of developing countries, 1990 to 2020.
+  - name: climate_watch_sector
+    entity: climate_watch_attributes
+    column: sector
+    description: Sector of the series, e.g. 'Energy', 'Electricity/Heat', 'Transportation', 'Agriculture', 'Total excluding LULUCF' (LULUCF = land use and forestry).
+  - name: climate_watch_emission_type
+    entity: climate_watch_attributes
+    column: emission_type
+    description: Gas or fuel, e.g. 'All Greenhouse Gases (GHGs)', 'Carbon dioxide (CO₂)', 'Methane (CH4)'. Never sum 'All Greenhouse Gases' with single gases.
+  - name: climate_watch_scenario
+    entity: climate_watch_attributes
+    column: scenario
+    description: Projection scenario ('Business as Usual', 'U.S. NDC', ...). NULL for historical data; never sum across scenarios.
+  - name: climate_watch_date
+    entity: climate_watch_timeseries
+    column: date
+    type: date
+    description: December 31 of the year.
+  - name: edgar_measure
+    entity: edgar_attributes
+    column: measure
+    description: >
+      Gas and origin. GWP measures are in tonnes of CO2 equivalent and are
+      annual only. There is no fossil-CO2-only measure: use the fossil GHG
+      measure, or Climate Watch / Global Carbon Project for CO2.
+    values:
+      Greenhouse Gas Emissions with Global Warming Potential (GWP) per the Fifth Assessment Report (AR5) from Fossil Fuel Sources: Total fossil GHG, CO2e (annual).
+      Greenhouse Gas Emissions with Global Warming Potential (GWP) per the Fifth Assessment Report (AR5) from Biogenic Sources: Biogenic GHG, CO2e (annual).
+      Methane (CH4) Emissions from Fossil Fuel Sources: Methane, tonnes (annual and monthly).
+      Nitrous Oxide (N2O) Emissions from Fossil Fuel Sources: N2O, tonnes (annual and monthly).
+      Carbon Dioxide (CO2) Emissions from Biogenic Sources: Biogenic CO2, tonnes (annual and monthly).
+      Hydrofluorocarbon (HFC) Emissions with Global Warming Potential (GWP) per the Fifth Assessment Report (AR5) from Fossil Fuel Sources: HFCs, CO2e (annual). PFC, SF6 and NF3 follow the same pattern.
+  - name: edgar_ipcc_industry
+    entity: edgar_attributes
+    column: ipcc_industry
+    description: >
+      Sector, under two alternative IPCC classifications: names end '(IPCC
+      2006)' or '(IPCC 1996)'. Each edition alone covers the whole total, so
+      to add sectors, filter ipcc_industry ILIKE '%(IPCC 2006)' and never
+      combine editions (US fossil GHG 2024 = 5.87 Gt with either one).
+  - name: edgar_frequency
+    entity: edgar_attributes
+    column: frequency
+    description: "'Annual' or 'Monthly'. Never sum the two together."
+  - name: edgar_date
+    entity: edgar_timeseries
+    column: date
+    type: date
+    description: December 31 for annual series, month-end for monthly ones; 1970 to 2025.
+
+  - name: owid_variable
+    entity: owid_timeseries
+    column: variable
+    description: Main Our World in Data series.
+    values:
+      annual_co2_emissions: Fossil and industry CO2 (tonnes).
+      annual_co2_emissions_per_capita: CO2 per person (tonnes).
+      annual_co2_emissions_per_gdp: CO2 per unit of GDP (kg per international-$).
+      annual_consumption-based_co2_emissions: CO2 adjusted for trade (tonnes).
+      annual_co2_emissions_from_coal: CO2 from coal (also _from_oil, _from_gas, _from_cement, _from_flaring).
+      annual_co2_emissions_including_land-use_change: CO2 including land use (tonnes).
+      annual_greenhouse_gas_emissions_in_co2_equivalents: All GHGs (tonnes CO2e).
+      annual_methane_emissions_in_co2_equivalents: Methane (tonnes CO2e).
+      total_energy_supply: Primary energy supply (TWh).
+      population: Population.
+  - name: owid_date
+    entity: owid_timeseries
+    column: date
+    type: date
+    description: December 31 of the year.
+
+  # ---- NRC ----
+  - name: nrc_reactor_variable
+    entity: nrc_reactor_timeseries
+    column: variable
+    values:
+      POWER_LEVEL: Percent of full power, 0 to 100, as TEXT (every reactor, every day).
+      SCRAMS_24HR: Emergency shutdowns in the last 24 hours. Rows exist only on days with a scram (1,699 rows), so a missing row means none.
+      DOWN_TIME: How long the reactor has been down (text).
+      COMMENTS: Operator comments, e.g. reason for reduced power (text).
+      CHANGE_IN_REPORT: Flags a change since the previous report (text).
+  - name: nrc_reactor_unit
+    entity: nrc_reactor
+    column: unit_name
+    description: Reactor name in capitals with unit number, e.g. 'BROWNS FERRY 1', 'DIABLO CANYON 2'.
+  - name: nrc_reactor_region
+    entity: nrc_reactor
+    column: region
+    description: NRC region '1' (Northeast), '2' (Southeast), '3' (Midwest) or '4' (West and South Central). Not a Census region.
+  - name: nrc_reactor_date
+    entity: nrc_reactor_timeseries
+    column: date
+    type: date
+    description: Report date, 1999-01-01 to 2026-09-14.
+  - name: nrc_event_class
+    entity: nrc_event_notification
+    column: emergency_class
+    description: >
+      Case varies, so use UPPER(emergency_class): 'NON EMERGENCY' (97%),
+      'UNUSUAL EVENT', 'ALERT'. No 'SITE AREA EMERGENCY' or 'GENERAL
+      EMERGENCY' events in the data.
+  - name: nrc_event_state
+    entity: nrc_event_notification
+    column: state
+    description: Postal code ('TX', 'IL', ...).
+  - name: nrc_notification_date
+    entity: nrc_event_notification
+    column: notification_date
+    type: date
+    description: Date the NRC was told, 2002-09-29 to 2026-09-03. Use it rather than event_date.
+
+  # ---- USDA ----
+  - name: usda_commodity_type
+    entity: usda_commodities_attributes
+    column: commodity_type
+    description: >
+      99 types, e.g. 'Corn', 'Wheat', 'Soybean Oilseed', 'Soybean Oil',
+      'Palm Oil', 'Rapeseed Oil', 'Sugar', 'Cotton', meats and dairy.
+      Vegetable oils are the biofuel feedstocks.
+  - name: usda_measure
+    entity: usda_commodities_attributes
+    column: measure
+    description: >
+      PSD balance lines: 'Production', 'Imports', 'Exports', 'Domestic
+      Consumption', 'Industrial Domestic Consumption' (includes biofuel use),
+      'Beginning Stocks', 'Ending Stocks', 'Total Supply', 'Crush', 'Yield',
+      'Area Harvested'. ESR lines: 'Weekly Exports', 'Accumulated Exports',
+      'Outstanding Sales', 'Gross New Sales', ...
+  - name: usda_marketing_year
+    entity: usda_commodities_timeseries
+    column: marketing_year
+    description: Crop marketing year as TEXT ('2024'). The year key for PSD series.
+
+  # ---- Places ----
+  - name: place_name
+    entity: geography
+    column: geo_name
+    description: e.g. 'Texas', 'United States', 'Canada', 'World'.
+  - name: place_level
+    entity: geography
+    column: level
+    description: "'Country', 'State', 'CensusDivision', 'PetroleumAdministrationDefenseDistrict', 'CountryGroup', 'City', ..."
+
+metrics:
+  - name: eia_value
+    entity: eia_timeseries
+    expression: value
+    unit: from eia_attributes.unit (see eia_variable for common ones)
+    additivity: >
+      Quantities (generation, sales, production, volumes) sum over time and
+      across places of one level. Prices, rates, percents and heat content
+      never sum: average them, or weight by sales.
+    description: Value of one EIA series for one place and period.
+  - name: retail_electricity_price
+    entity: eia_timeseries
+    expression: value
+    filters: ["variable = 'average_price_of_electricity_to_ultimate_customers_<sector>'"]
+    unit: cents per kWh
+    additivity: Not additive. For a yearly price, divide revenue by sales rather than averaging months.
+    description: Average retail electricity price. California residential was 29.75 cents in August 2026.
+  - name: net_generation
+    entity: eia_timeseries
+    expression: SUM(value)
+    filters: ["variable = 'generation_<fuel>_99_monthly'"]
+    unit: thousand MWh (divide by 1,000 for TWh)
+    additivity: >
+      Sums across states and months, but some months are missing, so a
+      yearly sum can undercount; check COUNT(DISTINCT date). Never across
+      overlapping fuel codes.
+    description: >
+      Utility-scale net generation by fuel. Best for fuel shares; for full-year
+      totals use net_generation_all_sectors (annual, MWh).
+  - name: unit_emissions
+    entity: epa_cam_timeseries
+    expression: SUM(value)
+    filters: ["variable IN ('co2_mass_short_tons_quarterly', 'so2_mass_short_tons_quarterly', 'nox_mass_short_tons_quarterly')"]
+    unit: short tons
+    additivity: Sums across units, plants, states and quarters for one gas. Never sum the rate series.
+    description: Power plant emissions reported to EPA. US CO2 in 2025 = 1,635 million short tons.
+  - name: ghg_emissions_climate_watch
+    entity: climate_watch_timeseries
+    expression: value
+    unit: tonnes CO2 equivalent
+    additivity: Sums across countries for one series and year. Sector series overlap with totals.
+    description: Historical GHG emissions. US total excluding land use in 2023 = 5.78 billion tonnes.
+  - name: ghg_emissions_edgar
+    entity: edgar_timeseries
+    expression: SUM(value)
+    filters: ["edgar_attributes.ipcc_industry ILIKE '%(IPCC 2006)'", "edgar_attributes.frequency = 'Annual'"]
+    unit: tonnes (CO2 equivalent for GWP measures)
+    additivity: Sums across sectors within one IPCC edition, and across countries. Never across measures or editions.
+    description: Country emissions for one EDGAR measure, adding up sectors.
+  - name: co2_emissions_owid
+    entity: owid_timeseries
+    expression: SUM(value)
+    filters: ["variable = 'annual_co2_emissions'", "geo_id LIKE 'country/%'"]
+    unit: tonnes CO2
+    additivity: Sums across countries for one year. Per-capita and per-GDP series never add.
+    description: Fossil and industry CO2 emissions (Our World in Data).
+  - name: reactor_power_level
+    entity: nrc_reactor_timeseries
+    expression: TRY_TO_NUMBER(value)
+    filters: ["variable = 'POWER_LEVEL'"]
+    unit: percent of full power
+    additivity: Average across reactors or days; never sum.
+    description: Daily reactor output as a share of capacity. The fleet averaged about 91% to 95% in September 2026.
+  - name: usda_value
+    entity: usda_commodities_timeseries
+    expression: value
+    unit: from usda_commodities_attributes.unit (mostly metric tons)
+    additivity: Sums across countries for one series and marketing year. Never across commodity types or measures.
+    description: Value of one USDA series for one country and marketing year (PSD) or week (ESR).
+
+verified_queries:
+  - question: Which countries emitted the most CO2 in 2024, and how much per person?
+    sql: |
+      SELECT g.geo_name AS country,
+             MAX(IFF(t.variable = 'annual_co2_emissions', t.value, NULL)) / 1e6 AS co2_million_tonnes,
+             MAX(IFF(t.variable = 'annual_co2_emissions_per_capita', t.value, NULL)) AS co2_tonnes_per_person
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OUR_WORLD_IN_DATA_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable IN ('annual_co2_emissions', 'annual_co2_emissions_per_capita')
+        AND t.geo_id LIKE 'country/%' AND t.date = '2024-12-31'
+      GROUP BY g.geo_name
+      ORDER BY co2_million_tonnes DESC NULLS LAST
+      LIMIT 10
+  - question: How have world CO2 emissions from coal, oil and gas changed since 2000?
+    sql: |
+      SELECT YEAR(date) AS year,
+             MAX(IFF(variable = 'annual_co2_emissions_from_coal', value, NULL)) / 1e9 AS coal_gt,
+             MAX(IFF(variable = 'annual_co2_emissions_from_oil', value, NULL)) / 1e9 AS oil_gt,
+             MAX(IFF(variable = 'annual_co2_emissions_from_gas', value, NULL)) / 1e9 AS gas_gt
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OUR_WORLD_IN_DATA_TIMESERIES
+      WHERE geo_id = 'countryGroup/WORLD' AND date >= '2000-01-01'
+        AND variable IN ('annual_co2_emissions_from_coal', 'annual_co2_emissions_from_oil', 'annual_co2_emissions_from_gas')
+      GROUP BY year
+      ORDER BY year
+  - question: What was the average residential electricity price in each state in the latest month?
+    sql: |
+      SELECT g.geo_name AS state, t.date, t.value AS cents_per_kwh
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EIA_ENERGY_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'average_price_of_electricity_to_ultimate_customers_residential'
+        AND g.level = 'State'
+        AND t.date = (SELECT MAX(date) FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EIA_ENERGY_TIMESERIES
+                      WHERE variable = 'average_price_of_electricity_to_ultimate_customers_residential')
+      ORDER BY cents_per_kwh DESC
+  - question: What share of US electricity came from each main fuel each year since 2020?
+    sql: |
+      -- Months are missing at random per fuel, so keep only months where all 7 series report.
+      WITH monthly AS (
+        SELECT date, variable, value
+        FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EIA_ENERGY_TIMESERIES
+        WHERE geo_id = 'country/USA' AND date >= '2020-01-01'
+          AND variable IN ('generation_ng_99_monthly', 'generation_col_99_monthly', 'generation_nuc_99_monthly',
+                           'generation_wnd_99_monthly', 'generation_sun_99_monthly', 'generation_hyc_99_monthly',
+                           'generation_all_99_monthly')
+        QUALIFY COUNT(*) OVER (PARTITION BY date) = 7
+      )
+      SELECT YEAR(date) AS year,
+             COUNT(DISTINCT date) AS months_used,
+             ROUND(100 * SUM(IFF(variable = 'generation_ng_99_monthly', value, 0)) / SUM(IFF(variable = 'generation_all_99_monthly', value, 0)), 1) AS natural_gas_pct,
+             ROUND(100 * SUM(IFF(variable = 'generation_col_99_monthly', value, 0)) / SUM(IFF(variable = 'generation_all_99_monthly', value, 0)), 1) AS coal_pct,
+             ROUND(100 * SUM(IFF(variable = 'generation_nuc_99_monthly', value, 0)) / SUM(IFF(variable = 'generation_all_99_monthly', value, 0)), 1) AS nuclear_pct,
+             ROUND(100 * SUM(IFF(variable = 'generation_wnd_99_monthly', value, 0)) / SUM(IFF(variable = 'generation_all_99_monthly', value, 0)), 1) AS wind_pct,
+             ROUND(100 * SUM(IFF(variable = 'generation_sun_99_monthly', value, 0)) / SUM(IFF(variable = 'generation_all_99_monthly', value, 0)), 1) AS solar_pct,
+             ROUND(100 * SUM(IFF(variable = 'generation_hyc_99_monthly', value, 0)) / SUM(IFF(variable = 'generation_all_99_monthly', value, 0)), 1) AS hydro_pct
+      FROM monthly
+      GROUP BY year
+      ORDER BY year
+  - question: How much electricity did the US generate in total each year?
+    sql: |
+      SELECT YEAR(date) AS year, ROUND(value / 1e6) AS net_generation_twh
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EIA_ENERGY_TIMESERIES
+      WHERE variable = 'net_generation_all_sectors' AND geo_id = 'country/USA'
+      ORDER BY year
+  - question: What has the US average price of regular gasoline been over the last 12 weeks?
+    sql: |
+      SELECT date::DATE AS week, value AS usd_per_gallon
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EIA_ENERGY_TIMESERIES
+      WHERE variable = 'regular_all_formulations_retail_gasoline_prices_usd_per_gallon_weekly'
+        AND geo_id = 'country/USA'
+      ORDER BY date DESC
+      LIMIT 12
+  - question: How much electricity did the Texas grid (ERCOT) use each month in 2026?
+    sql: |
+      SELECT DATE_TRUNC(month, date)::DATE AS month, ROUND(SUM(value) / 1e6, 2) AS demand_twh,
+             ROUND(MAX(value)) AS peak_hour_mw
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EIA_ENERGY_TIMESERIES
+      WHERE variable = 'd_hourly'
+        AND balancing_authority_name = 'ERCO - Electric Reliability Council of Texas, Inc.'
+        AND date >= '2026-01-01'
+      GROUP BY month
+      ORDER BY month
+  - question: Which 10 power plants emitted the most CO2 in 2025?
+    sql: |
+      SELECT p.facility_id, ANY_VALUE(p.facility_name) AS plant, ANY_VALUE(p.state_code) AS state,
+             ROUND(SUM(t.value) / 1e6, 2) AS co2_million_short_tons
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EPA_CAM_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EPA_CAM_PLANT_UNIT_INDEX p ON p.plant_unit_id = t.plant_unit_id
+      WHERE t.variable = 'co2_mass_short_tons_quarterly'
+        AND t.date BETWEEN '2025-01-01' AND '2025-12-31'
+      GROUP BY p.facility_id
+      ORDER BY co2_million_short_tons DESC
+      LIMIT 10
+  - question: Which countries emitted the most fossil greenhouse gases in 2024 (EDGAR)?
+    sql: |
+      SELECT g.geo_name AS country, ROUND(SUM(t.value) / 1e9, 2) AS ghg_gt_co2e
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EUROPEAN_COMMISSION_EDGAR_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EUROPEAN_COMMISSION_EDGAR_ATTRIBUTES a ON a.variable = t.variable
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE a.measure = 'Greenhouse Gas Emissions with Global Warming Potential (GWP) per the Fifth Assessment Report (AR5) from Fossil Fuel Sources'
+        AND a.frequency = 'Annual' AND a.ipcc_industry ILIKE '%(IPCC 2006)'
+        AND t.date = '2024-12-31'
+      GROUP BY country
+      ORDER BY ghg_gt_co2e DESC
+      LIMIT 10
+  - question: Which nuclear reactors were below full power on the latest report day?
+    sql: |
+      SELECT r.unit_name, r.region, TRY_TO_NUMBER(t.value) AS power_pct, c.value AS comment
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NRC_REACTOR_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NRC_REACTOR_INDEX r ON r.unit_name = t.unit_name
+      LEFT JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NRC_REACTOR_TIMESERIES c
+        ON c.unit_name = t.unit_name AND c.date = t.date AND c.variable = 'COMMENTS'
+      WHERE t.variable = 'POWER_LEVEL'
+        AND t.date = (SELECT MAX(date) FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NRC_REACTOR_TIMESERIES WHERE variable = 'POWER_LEVEL')
+        AND TRY_TO_NUMBER(t.value) < 100
+      ORDER BY power_pct

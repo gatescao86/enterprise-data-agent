@@ -1,0 +1,194 @@
+domain: nonprofits
+description: >
+  US tax-exempt organization filings (IRS Form 990 e-file data, tax years
+  2017 to 2025): one row per return with filer name, EIN and address, and
+  every reported line item (revenue, expenses, assets, employees,
+  compensation, grants) for charities, private foundations and other
+  exempt organizations. Also foundation investment holdings and loans to
+  insiders.
+synonyms: [nonprofits, non-profits, charities, foundations, private foundations, tax-exempt organizations, 501(c)(3), Form 990, 990-PF, 990-EZ, EIN, charitable giving, grants, donations, endowment, nonprofit revenue, hospitals nonprofit]
+
+# Conventions:
+# - tax_year is the year the fiscal period BEGINS: the Red Cross return
+#   for the year ending 2025-06-30 has tax_year 2024.
+# - Recent years are incomplete: 2025 has 308k returns vs 720k for 2024,
+#   because returns are filed up to ~11 months after year end.
+# - IRS_FORM990_TIMESERIES is not a time series: it is one row per line item
+#   per return (1.1 BILLION rows). value is TEXT; use TRY_TO_DOUBLE. ALWAYS
+#   filter on variable (and ideally ein, return_id or tax_year).
+# - Variable names differ by form. Headline items:
+#     Form 990 (form_type 'IRS990'): CYTotalRevenueAmt, CYTotalExpensesAmt,
+#       TotalAssetsEOYAmt, NetAssetsOrFundBalancesEOYAmt, TotalEmployeeCnt,
+#       TotalVolunteersCnt, CYContributionsGrantsAmt,
+#       CYProgramServiceRevenueAmt, CYSalariesCompEmpBnftPaidAmt.
+#     Form 990-EZ ('IRS990EZ'): TotalRevenueAmt, TotalExpensesAmt,
+#       NetAssetsOrFundBalancesEOYAmt.
+#     Form 990-PF ('IRS990PF'): FMVAssetsEOYAmt (fair market value of
+#       assets), AnalysisOfRevenueAndExpenses.TotalRevAndExpnssAmt (total
+#       revenue), AnalysisOfRevenueAndExpenses.TotalExpensesDsbrsChrtblAmt
+#       (charitable disbursements).
+#   Some names also appear on schedules (TotalEmployeeCnt on Schedule F), so
+#   always filter form_type too.
+# - An organization can file an amended return for the same year; for one
+#   value per EIN and year, filter IS_AMENDED_RETURN = FALSE in the index or
+#   keep the latest return_timestamp.
+
+entities:
+  - name: filing
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_INDEX
+    primary_key: return_id
+    description: >
+      4,657,330 returns: 990 (2.36M), 990EZ (1.37M), 990PF (0.81M) and 990T
+      (unrelated business income tax, 0.11M). Filer EIN (TEXT, 9 digits, no
+      dash), name, address, tax period and amended/initial/final flags.
+      business_name_full is truncated at 60 characters and its capitalization
+      varies, so match with ILIKE.
+  - name: line_item
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_TIMESERIES
+    primary_key: null # one row per return, form, variable (repeating groups use array_value)
+    description: >
+      1.1 BILLION rows: every line item on every return and schedule, with
+      return_id, ein, tax_year, form_type, variable, line_number and value
+      (TEXT). Lookups by ein or return_id are fast; a cross-organization
+      ranking on one variable and tax_year runs in about 10 s.
+  - name: line_item_definition
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_ATTRIBUTES
+    primary_key: [form_type, variable]
+    description: >
+      6,585 variable definitions by form, with line number and description
+      (many have no description). Search it with ILIKE on variable or
+      description to find the right line item.
+  - name: foundation_investment
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_INVESTMENTS
+    primary_key: [return_id, investment_line_index]
+    description: >
+      10.2M investment holdings reported on returns (mostly 990-PF): type
+      (corporate stock, bonds, government obligations, other), description,
+      book and fair market value, and a guessed ticker (potential_ticker).
+  - name: insider_loan
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_LOANS_AND_NOTES
+    primary_key: [return_id, loan_line_index]
+    description: 31,797 loans to or from officers, directors and other insiders, with amounts, interest rates and purpose.
+
+relationships:
+  - from: line_item.return_id
+    to: filing.return_id
+    type: many_to_one
+  - from: line_item.variable
+    to: line_item_definition.variable
+    type: many_to_one
+  - from: foundation_investment.return_id
+    to: filing.return_id
+    type: many_to_one
+  - from: insider_loan.return_id
+    to: filing.return_id
+    type: many_to_one
+
+dimensions:
+  - name: return_type
+    entity: filing
+    column: return_type
+    values:
+      "990": Full return for larger public charities and other exempt organizations.
+      990EZ: Short return for smaller organizations (revenue under $200k, assets under $500k).
+      990PF: Private foundations.
+      990T: Unrelated business income tax return (filed in addition to a 990).
+  - name: form_type
+    entity: line_item
+    column: form_type
+    description: Form or schedule the line is on ('IRS990', 'IRS990EZ', 'IRS990PF', 'IRS990ScheduleA', ...).
+  - name: variable
+    entity: line_item
+    column: variable
+    description: Line item name; see the conventions comment for headline items.
+  - name: tax_year
+    entity: filing
+    column: tax_year
+    description: Year the fiscal period begins.
+  - name: state
+    entity: filing
+    column: state
+    description: Two-letter state of the filer's address.
+  - name: ein
+    entity: filing
+    column: ein
+    description: Employer Identification Number, 9 digits as TEXT ('530196605' = American Red Cross).
+  - name: investment_type
+    entity: foundation_investment
+    column: investment_type
+
+metrics:
+  - name: total_revenue
+    entity: line_item
+    expression: SUM(TRY_TO_DOUBLE(value))
+    filters: ["variable = 'CYTotalRevenueAmt'", "form_type = 'IRS990'"]
+    unit: USD
+    additivity: Sums across organizations for one tax_year (Form 990 filers only; add 990-EZ TotalRevenueAmt for small organizations).
+    description: Current-year total revenue reported on Form 990.
+  - name: total_expenses
+    entity: line_item
+    expression: SUM(TRY_TO_DOUBLE(value))
+    filters: ["variable = 'CYTotalExpensesAmt'", "form_type = 'IRS990'"]
+    unit: USD
+    additivity: Sums across organizations for one tax_year.
+    description: Current-year total expenses reported on Form 990.
+  - name: total_assets
+    entity: line_item
+    expression: SUM(TRY_TO_DOUBLE(value))
+    filters: ["variable = 'TotalAssetsEOYAmt'", "form_type = 'IRS990'"]
+    unit: USD
+    additivity: A stock; sum across organizations for one year, never across years.
+    description: End-of-year total assets.
+  - name: filing_count
+    entity: filing
+    expression: COUNT(*)
+    unit: returns
+    additivity: Additive.
+    description: Number of returns.
+
+verified_queries:
+  - question: What were the American Red Cross's revenue, expenses, assets and employees by year?
+    sql: |
+      SELECT tax_year,
+             MAX(IFF(variable = 'CYTotalRevenueAmt', TRY_TO_DOUBLE(value), NULL)) AS revenue,
+             MAX(IFF(variable = 'CYTotalExpensesAmt', TRY_TO_DOUBLE(value), NULL)) AS expenses,
+             MAX(IFF(variable = 'TotalAssetsEOYAmt', TRY_TO_DOUBLE(value), NULL)) AS total_assets,
+             MAX(IFF(variable = 'TotalEmployeeCnt', TRY_TO_DOUBLE(value), NULL)) AS employees
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_TIMESERIES
+      WHERE ein = '530196605' AND form_type = 'IRS990'
+        AND variable IN ('CYTotalRevenueAmt', 'CYTotalExpensesAmt', 'TotalAssetsEOYAmt', 'TotalEmployeeCnt')
+      GROUP BY tax_year
+      ORDER BY tax_year
+  - question: Which nonprofits reported the most revenue on Form 990 for tax year 2023?
+    sql: |
+      SELECT i.business_name_full, i.state, TRY_TO_DOUBLE(t.value) AS total_revenue
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_INDEX i ON i.return_id = t.return_id
+      WHERE t.variable = 'CYTotalRevenueAmt' AND t.form_type = 'IRS990' AND t.tax_year = 2023
+        AND NOT i.is_amended_return
+      ORDER BY total_revenue DESC NULLS LAST
+      LIMIT 10
+  - question: Which private foundations had the largest assets in tax year 2023?
+    sql: |
+      SELECT i.business_name_full, i.state, TRY_TO_DOUBLE(t.value) AS assets_fair_market_value
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_INDEX i ON i.return_id = t.return_id
+      WHERE t.variable = 'FMVAssetsEOYAmt' AND t.form_type = 'IRS990PF' AND t.tax_year = 2023
+        AND NOT i.is_amended_return
+      ORDER BY assets_fair_market_value DESC NULLS LAST
+      LIMIT 10
+  - question: How many returns of each type were filed per tax year?
+    sql: |
+      SELECT tax_year, return_type, COUNT(*) AS returns
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_INDEX
+      WHERE tax_year >= 2018
+      GROUP BY tax_year, return_type
+      ORDER BY tax_year, return_type
+  - question: What stocks does the Gates Foundation trust hold, by fair market value, in its latest return?
+    sql: |
+      SELECT description, potential_ticker, fair_market_value_amount
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_INVESTMENTS
+      WHERE ein = '911663695'
+        AND tax_year = (SELECT MAX(tax_year) FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_INVESTMENTS WHERE ein = '911663695')
+      ORDER BY fair_market_value_amount DESC NULLS LAST
+      LIMIT 15

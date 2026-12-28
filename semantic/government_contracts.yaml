@@ -1,0 +1,187 @@
+domain: government_contracts
+description: >
+  US federal contracting: USAspending.gov contract awards (85M awards
+  signed 1962 to 2026-09, with recipient, agency, industry and amount), and
+  SAM.gov contract opportunities (4.2M solicitations posted to 2026-12) with
+  the award notices that followed (1.3M).
+synonyms: [government contracts, federal contracts, federal spending, procurement, USAspending, SAM.gov, contract awards, contractors, defense contracts, solicitations, RFP, set-aside, small business set-aside, IDIQ, obligations, government spending, federal procurement]
+
+# Conventions:
+# - For "how much did agency X spend on contracts" or "top contractors", use
+#   USA_SPENDING_AWARD_INDEX with category = 'contract'. Exclude category =
+#   'idv' from sums: IDVs (indefinite-delivery vehicles) carry a ceiling
+#   value, not spending, and the orders under them are already counted as
+#   contracts.
+# - award_amount is the award's total obligated amount, dated by date_signed
+#   (the award's start). Recent years are low because awards keep receiving
+#   obligations after signing. Amounts can be negative (de-obligations).
+# - GOVERNMENT_CONTRACT_AWARD_INDEX.award_amount is typed in by contracting
+#   officers and has placeholders and typos (999999999999, 1.5e14). Use its
+#   MEDIAN, or cap at 1e10 when summing; prefer USAspending for dollar totals.
+
+entities:
+  - name: award
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USA_SPENDING_AWARD_INDEX
+    primary_key: generated_unique_award_id
+    description: >
+      85,244,433 prime awards from USAspending: 84.2M contracts (delivery
+      orders, purchase orders, BPA calls, definitive contracts) and 1.0M IDVs.
+      About 5.2-5.5M awards are signed a year. Has recipient name, awarding
+      and funding agency, NAICS and product/service codes, amount, total
+      outlays (TEXT, often null) and performance dates. parent_award_id links
+      an order to its IDV.
+  - name: opportunity
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GOVERNMENT_CONTRACT_INDEX
+    primary_key: contract_solicitation_id
+    description: >
+      4,163,545 SAM.gov contract opportunities (solicitations), about 200k a
+      year: title, description, department and agency (department is null for
+      1.4M, mostly Defense Logistics Agency buys), NAICS, set-aside
+      (special_award_provision), place of performance and response deadline.
+      first_posted_date is TIMESTAMP_TZ.
+  - name: opportunity_award
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GOVERNMENT_CONTRACT_AWARD_INDEX
+    primary_key: null # contract_award_id repeats (1,336,266 rows, 1,316,562 ids)
+    description: >
+      1.3M award notices posted on SAM.gov for an opportunity: award amount,
+      date and recipient (name, city and state run together in one TEXT
+      field). Every row joins to an opportunity. Amounts are unreliable (see
+      conventions); award_date has a few impossible years (0004).
+
+relationships:
+  - from: opportunity_award.contract_solicitation_id
+    to: opportunity.contract_solicitation_id
+    type: many_to_one
+  - from: award.parent_award_id
+    to: award.award_id
+    type: many_to_one
+
+dimensions:
+  - name: award_category
+    entity: award
+    column: category
+    values:
+      contract: Contract awards and orders (sum these for spending).
+      idv: Indefinite-delivery vehicles; the amount is a ceiling.
+  - name: award_type
+    entity: award
+    column: type_description
+    description: >
+      DELIVERY ORDER, PURCHASE ORDER, BPA CALL, DEFINITIVE CONTRACT (and older
+      abbreviations DO, PO, DCA); IDVs are INDEFINITE DELIVERY / INDEFINITE
+      QUANTITY, BPA, FSS, BOA and others.
+  - name: awarding_agency
+    entity: award
+    column: awarding_agency_name
+    description: Department that made the award ('Department of Defense', 'Department of Veterans Affairs', 'General Services Administration').
+  - name: funding_agency
+    entity: award
+    column: funding_agency_name
+  - name: recipient
+    entity: award
+    column: recipient_name
+    description: Contractor name in capitals ('LOCKHEED MARTIN CORPORATION'); match with ILIKE, since one company appears under several names.
+  - name: award_naics
+    entity: award
+    column: naics_code
+    description: 6-digit NAICS as TEXT ('336411' aircraft manufacturing).
+  - name: product_service_code
+    entity: award
+    column: product_code
+  - name: date_signed
+    entity: award
+    column: date_signed
+    type: date
+  - name: department
+    entity: opportunity
+    column: department
+    description: "Spelled differently from USAspending: 'Dept Of Defense', 'Veterans Affairs, Department Of'."
+  - name: set_aside
+    entity: opportunity
+    column: special_award_provision
+    description: >
+      Set-aside: 'Small Business Set Aside - Total', 'Service-Disabled
+      Veteran-Owned Small Business (SDVOSB) Set-Aside', 'Historically
+      Underutilized Business (HUBZone) Set-Aside', 'SBA Certified Women-Owned
+      Small Business (WOSB) Program Set-Aside', '8(a) Set-Aside (FAR 19.8)';
+      null when none. Match with ILIKE.
+  - name: opportunity_naics
+    entity: opportunity
+    column: naics_code
+    description: NAICS as a NUMBER here.
+  - name: performance_state
+    entity: opportunity
+    column: performance_geo_id_state
+    description: Place of performance as a geo_id ('geoId/13'); often null.
+
+metrics:
+  - name: contract_obligations
+    entity: award
+    expression: SUM(award_amount)
+    filters: ["category = 'contract'"]
+    unit: USD
+    additivity: Additive across awards, agencies and years (by date signed).
+    description: Total obligated on contract awards.
+  - name: award_count
+    entity: award
+    expression: COUNT(*)
+    filters: ["category = 'contract'"]
+    unit: awards
+    additivity: Additive.
+    description: Number of contract awards.
+  - name: opportunity_count
+    entity: opportunity
+    expression: COUNT(*)
+    unit: solicitations
+    additivity: Additive.
+    description: Number of contract opportunities posted.
+  - name: median_notice_award
+    entity: opportunity_award
+    expression: MEDIAN(award_amount)
+    unit: USD
+    additivity: Not additive.
+    description: Typical award size on SAM.gov award notices (robust to the bad amounts).
+
+verified_queries:
+  - question: Which agencies awarded the most contract dollars in 2025?
+    sql: |
+      SELECT awarding_agency_name, COUNT(*) AS awards, SUM(award_amount) AS obligated_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USA_SPENDING_AWARD_INDEX
+      WHERE category = 'contract' AND date_signed BETWEEN '2025-01-01' AND '2025-12-31'
+      GROUP BY awarding_agency_name
+      ORDER BY obligated_usd DESC
+      LIMIT 10
+  - question: Who were the top federal contractors in 2025?
+    sql: |
+      SELECT recipient_name, COUNT(*) AS awards, SUM(award_amount) AS obligated_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USA_SPENDING_AWARD_INDEX
+      WHERE category = 'contract' AND date_signed BETWEEN '2025-01-01' AND '2025-12-31'
+      GROUP BY recipient_name
+      ORDER BY obligated_usd DESC
+      LIMIT 10
+  - question: How much has Lockheed Martin been awarded in contracts each year since 2018?
+    sql: |
+      SELECT YEAR(date_signed) AS year, SUM(award_amount) AS obligated_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USA_SPENDING_AWARD_INDEX
+      WHERE category = 'contract' AND recipient_name ILIKE 'LOCKHEED MARTIN%'
+        AND date_signed >= '2018-01-01'
+      GROUP BY year
+      ORDER BY year
+  - question: How many contract opportunities were posted each year by set-aside type since 2022?
+    sql: |
+      SELECT YEAR(first_posted_date) AS year, COALESCE(special_award_provision, 'None') AS set_aside,
+             COUNT(*) AS opportunities
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GOVERNMENT_CONTRACT_INDEX
+      WHERE first_posted_date >= '2022-01-01'
+      GROUP BY year, set_aside
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY year ORDER BY opportunities DESC) <= 5
+      ORDER BY year, opportunities DESC
+  - question: Which industries had the most federal solicitations posted in the last 30 days of data?
+    sql: |
+      SELECT naics_code, MAX(naics_description) AS industry, COUNT(*) AS opportunities
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GOVERNMENT_CONTRACT_INDEX
+      WHERE first_posted_date >= (SELECT DATEADD(day, -30, MAX(first_posted_date))
+                                  FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GOVERNMENT_CONTRACT_INDEX)
+      GROUP BY naics_code
+      ORDER BY opportunities DESC
+      LIMIT 10

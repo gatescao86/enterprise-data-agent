@@ -1,0 +1,203 @@
+domain: healthcare_providers
+description: >
+  The US registry of healthcare providers (CMS NPPES, current to 2026-12):
+  every National Provider Identifier (NPI) for individual practitioners
+  (doctors, nurses, therapists, pharmacists) and organizations (hospitals,
+  clinics, agencies, suppliers), with specialty (NUCC taxonomy), practice
+  and mailing addresses, and state license numbers.
+synonyms: [healthcare providers, NPI, NPPES, doctors, physicians, nurses, nurse practitioners, clinicians, practitioners, specialists, specialty, taxonomy, hospitals, clinics, pharmacies, provider directory, medical licenses, therapists, dentists]
+
+# Conventions:
+# - npi (10-digit NUMBER) is the key in every table.
+# - This is a snapshot of the registry, not a history: count providers as of
+#   now. Use NPPES_NPI_INDEX.active (or npi_deactivation_date IS NULL) for
+#   active providers only.
+# - Specialty: join NPPES_NUCC_TAXONOMY with is_primary_taxonomy = TRUE to
+#   get one specialty per provider (providers can list several).
+# - Location: join NPPES_PROVIDER_ADDRESSES with address_type =
+#   'Primary Practice' to get one address per provider.
+
+entities:
+  - name: npi
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_NPI_INDEX
+    primary_key: npi
+    description: >
+      9,964,526 NPIs, 9,599,546 active. Creation, deactivation and
+      reactivation dates; newest created 2026-12-19.
+  - name: practitioner
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_PRACTITIONER_ATTRIBUTES
+    primary_key: npi
+    description: >
+      7,286,067 individual providers: name, credential (free text such as
+      'MD', 'M.D.', 'NP'; inconsistent, so prefer taxonomy for the
+      profession), gender (F 5.0M, M 2.2M, X, U) and sole-proprietor flag.
+  - name: organization
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_ORGANIZATION_ATTRIBUTES
+    primary_key: npi
+    description: >
+      4,270,978 organization records with name, other name, parent
+      organization and subpart flag. 2.3M of these NPIs also appear in
+      practitioner, so don't add the two tables to count providers; count
+      NPIs in npi instead.
+  - name: taxonomy
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_NUCC_TAXONOMY
+    primary_key: [npi, nucc_taxonomy_code]
+    description: >
+      12.2M rows: each provider's specialties (9.6M NPIs, exactly one primary
+      each). Three levels: level_1_grouping ('Allopathic & Osteopathic
+      Physicians'), level_2_classification ('Family Medicine', 'Nurse
+      Practitioner') and level_3_specialization ('Family', 'Clinical').
+  - name: address
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_PROVIDER_ADDRESSES
+    primary_key: null # Secondary Practice can repeat per npi
+    description: >
+      20.5M addresses: one Mailing and one Primary Practice per NPI (9.6M
+      each), plus 1.3M Secondary Practice addresses. Has city, state, ZIP and
+      geo_ids (geo_id_state 'geoId/13', geo_id_zip 'zip/30303'). telephone,
+      fax and email are ARRAYs.
+  - name: license
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_PROVIDER_LICENSE_NUMBERS
+    primary_key: null
+    description: 7.2M state license numbers for 6.2M NPIs, with the issuing state.
+  - name: taxonomy_license
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_PROVIDER_TAXONOMY_AND_LICENSE_NUMBERS
+    primary_key: null
+    description: 12.5M rows pairing each specialty with the license and state reported for it.
+  - name: medicare_specialty_crosswalk
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_NUCC_MEDICARE_TAXONOMY_CROSSWALK
+    primary_key: null # 561 rows for 461 taxonomy codes
+    description: Maps NUCC taxonomy codes to Medicare specialty codes. medicare_specialty_description is always empty.
+
+relationships:
+  - from: practitioner.npi
+    to: npi.npi
+    type: one_to_one
+  - from: organization.npi
+    to: npi.npi
+    type: one_to_one
+  - from: taxonomy.npi
+    to: npi.npi
+    type: many_to_one
+  - from: address.npi
+    to: npi.npi
+    type: many_to_one
+  - from: license.npi
+    to: npi.npi
+    type: many_to_one
+  - from: taxonomy_license.npi
+    to: npi.npi
+    type: many_to_one
+  - from: medicare_specialty_crosswalk.nucc_taxonomy_code
+    to: taxonomy.nucc_taxonomy_code
+    type: one_to_many
+
+dimensions:
+  - name: specialty_group
+    entity: taxonomy
+    column: level_1_grouping
+    description: >
+      Broad group. Largest (primary taxonomy): Behavioral Health & Social
+      Service Providers 2.3M, Allopathic & Osteopathic Physicians 1.6M,
+      Physician Assistants & Advanced Practice Nursing Providers 0.9M,
+      Respiratory, Developmental, Rehabilitative and Restorative Service
+      Providers, Dental Providers, Nursing Service Providers, Pharmacy Service
+      Providers, Agencies, Ambulatory Health Care Facilities, Suppliers.
+  - name: specialty
+    entity: taxonomy
+    column: level_2_classification
+    description: >
+      Profession or specialty: 'Behavior Technician', 'Social Worker',
+      'Pharmacist', 'Counselor', 'Physical Therapist', 'Nurse Practitioner',
+      'Family Medicine', 'Internal Medicine', 'Registered Nurse', 'Dentist'.
+  - name: subspecialty
+    entity: taxonomy
+    column: level_3_specialization
+    description: Subspecialty ('Family', 'Clinical', 'Cardiovascular Disease'); null when none.
+  - name: taxonomy_code
+    entity: taxonomy
+    column: nucc_taxonomy_code
+    description: NUCC code, e.g. 207Q00000X Family Medicine, 363LF0000X Nurse Practitioner (Family).
+  - name: is_primary_taxonomy
+    entity: taxonomy
+    column: is_primary_taxonomy
+  - name: address_type
+    entity: address
+    column: address_type
+    values:
+      Primary Practice: Main practice location (one per NPI).
+      Secondary Practice: Other practice locations.
+      Mailing: Mailing address.
+  - name: state
+    entity: address
+    column: state
+    description: Two-letter state code ('GA').
+  - name: zip
+    entity: address
+    column: geo_id_zip
+    description: ZIP as a geo_id ('zip/30303').
+  - name: gender
+    entity: practitioner
+    column: gender
+    values:
+      F: Female.
+      M: Male.
+      X: Unspecified or another gender.
+      U: Unknown.
+  - name: active
+    entity: npi
+    column: active
+  - name: npi_created
+    entity: npi
+    column: npi_creation_date
+    type: date
+
+metrics:
+  - name: provider_count
+    entity: npi
+    expression: COUNT(DISTINCT npi)
+    filters: ["active"]
+    unit: providers
+    additivity: Distinct count; recompute per grouping. Join taxonomy on the primary row and address on Primary Practice to avoid duplicates.
+    description: Number of active providers.
+
+verified_queries:
+  - question: How many active providers are there in each broad specialty group?
+    sql: |
+      SELECT t.level_1_grouping, COUNT(*) AS providers
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_NUCC_TAXONOMY t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_NPI_INDEX n ON n.npi = t.npi
+      WHERE t.is_primary_taxonomy AND n.active
+      GROUP BY t.level_1_grouping
+      ORDER BY providers DESC
+  - question: Which states have the most active nurse practitioners?
+    sql: |
+      SELECT a.state, COUNT(*) AS nurse_practitioners
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_NUCC_TAXONOMY t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_NPI_INDEX n ON n.npi = t.npi
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_PROVIDER_ADDRESSES a
+        ON a.npi = t.npi AND a.address_type = 'Primary Practice'
+      WHERE t.is_primary_taxonomy AND n.active
+        AND t.level_2_classification = 'Nurse Practitioner'
+      GROUP BY a.state
+      ORDER BY nurse_practitioners DESC
+      LIMIT 10
+  - question: List active cardiologists practicing in Atlanta.
+    sql: |
+      SELECT p.npi, p.first_name, p.last_name, p.credential, a.address_first_line, a.zip_code
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_PRACTITIONER_ATTRIBUTES p
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_NUCC_TAXONOMY t
+        ON t.npi = p.npi AND t.is_primary_taxonomy
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_PROVIDER_ADDRESSES a
+        ON a.npi = p.npi AND a.address_type = 'Primary Practice'
+      WHERE t.level_3_specialization = 'Cardiovascular Disease'
+        AND a.city = 'ATLANTA' AND a.state = 'GA'
+        AND p.npi_deactivation_date IS NULL
+      ORDER BY p.last_name
+      LIMIT 25
+  - question: How many new NPIs were created each year since 2018?
+    sql: |
+      SELECT YEAR(npi_creation_date) AS year, COUNT(*) AS new_npis
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_NPI_INDEX
+      WHERE npi_creation_date >= '2018-01-01'
+      GROUP BY year
+      ORDER BY year

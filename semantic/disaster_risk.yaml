@@ -1,0 +1,371 @@
+domain: disaster_risk
+description: >
+  Federal disasters and flood insurance: every FEMA disaster declaration
+  since 1953 with the counties it covered and the aid approved, FEMA mission
+  assignments to other agencies (2012 on), and National Flood Insurance
+  Program (NFIP) claims (1978 on) and policies (2009 on).
+synonyms: [disasters, FEMA, disaster declarations, hurricanes, floods, wildfires, flood insurance, NFIP, flood claims, flood zones, disaster aid]
+
+entities:
+  - name: disaster_declaration
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_DISASTER_DECLARATION_INDEX
+    primary_key: disaster_id
+    description: >
+      One row per declaration (5,299, from 1953-05-02 to 2026-12-02). Each
+      state gets its own declaration for the same event, so Hurricane Ian is
+      several rows: count rows as "state declarations", not events.
+      fema_disaster_declaration_id ends with the state code ('DR-4967-NJ');
+      for states and counties, join disaster_area. Aid amounts are filled
+      only where the program was used: individual and household aid on 629
+      rows, public assistance on 3,105.
+  - name: disaster_area
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_DISASTER_DECLARATION_AREAS_INDEX
+    primary_key: disaster_declaration_record_id
+    description: >
+      One row per declaration and covered area (70,702): usually a county,
+      sometimes 'Statewide' or a tribal area (county_geo_id NULL on 1,743
+      rows). Use it for "which counties were declared" and to get a
+      declaration's state.
+  - name: mission_assignment
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_MISSION_ASSIGNMENT_INDEX
+    primary_key: fema_record_id
+    description: >
+      One row per mission assignment action (44,068 rows for 12,199 missions,
+      2012-02-02 to 2026-09-30): FEMA tasking another federal agency (DOD,
+      Army Corps of Engineers, HHS, ...) and paying for it. Amendments add or
+      remove money (18,200 rows are negative), so SUM(obligation_amount) over
+      all rows of a mission is its net cost. disaster_id is NULL on 7,786
+      rows (missions not tied to a declaration).
+  - name: fema_region
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_REGION_INDEX
+    primary_key: fema_region_id
+    description: >
+      FEMA's 10 regions plus headquarters ('A'). fema_region_id is TEXT here
+      but a number in the other tables, so join with
+      r.fema_region_id = TO_VARCHAR(x.fema_region_id); a plain join fails on 'A'.
+      covered_states lists the state codes of each region.
+  - name: flood_claim
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_NATIONAL_FLOOD_INSURANCE_PROGRAM_CLAIM_INDEX
+    primary_key: national_flood_insurance_program_claim_id
+    description: >
+      One row per NFIP claim (2.73 million, losses from 1978 to 2026-11-14).
+      FEMA renumbers the claim id every month; national_flood_insurance_
+      program_claim_key is the stable id. city is always NULL: use the geo_id
+      columns. flood_event names only big events ('Hurricane Katrina'); it is
+      NULL on 28% of claims. Amounts are USD.
+  - name: flood_policy
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_NATIONAL_FLOOD_INSURANCE_PROGRAM_POLICY_INDEX
+    primary_key: national_flood_insurance_program_policy_id
+    description: >
+      One row per policy term (74.8 million, effective 2009-01-01 to
+      2026-09-30), usually one year long. This is history, not a snapshot:
+      to count policies in force on a date, keep terms with
+      policy_effective_date <= date < policy_termination_date and no earlier
+      cancellation, then SUM(policy_count). city is always NULL. Amounts are USD.
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: >
+      Names for geo_ids: 'geoId/12' = Florida, 'geoId/12086' = Miami-Dade
+      County. Join it for state and county names.
+
+relationships:
+  - from: disaster_area.disaster_id
+    to: disaster_declaration.disaster_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched
+  - from: mission_assignment.disaster_id
+    to: disaster_declaration.disaster_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched; 7,786 rows have no disaster_id
+  - from: disaster_area.fema_region_id
+    to: fema_region.fema_region_id
+    type: many_to_one
+    cardinality_basis: observed # join on TO_VARCHAR(fema_region_id)
+  - from: mission_assignment.fema_region_id
+    to: fema_region.fema_region_id
+    type: many_to_one
+    cardinality_basis: observed # join on TO_VARCHAR(fema_region_id)
+  - from: flood_policy.fema_region_id
+    to: fema_region.fema_region_id
+    type: many_to_one
+    cardinality_basis: observed # join on TO_VARCHAR(fema_region_id)
+  - from: disaster_area.state_geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched
+  - from: disaster_area.county_geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched
+  - from: flood_claim.state_geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched
+  - from: flood_claim.county_geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched
+  - from: flood_policy.state_geo_id
+    to: geography.geo_id
+    type: many_to_one
+    cardinality_basis: observed # 0 unmatched
+
+dimensions:
+  # ---- Declarations ----
+  - name: disaster_type
+    entity: disaster_declaration
+    column: disaster_type
+    description: >
+      Rows per value: 'Fire' (1,790), 'Severe Storm' (1,150), 'Flood' (934),
+      'Hurricane' (459), 'Tornado', 'Snowstorm', 'Biological' (mostly
+      COVID-19), 'Severe Ice Storm', 'Typhoon', 'Drought', 'Tropical Storm',
+      'Earthquake', 'Winter Storm', 'Coastal Storm', ...
+  - name: declaration_type
+    entity: disaster_declaration
+    column: disaster_declaration_type
+    values:
+      Disaster Declaration: Major disaster (DR), the full set of federal aid (2,960 rows).
+      Fire Management: Fire management assistance (FM), for wildfires (1,678).
+      Emergency Declaration: Emergency (EM), limited short-term aid (661).
+  - name: disaster_name
+    entity: disaster_declaration
+    column: disaster_declaration_name
+    description: Title, e.g. 'Hurricane Ian', 'Severe Storms And Flooding', 'Covid-19'. Search it with ILIKE.
+  - name: declaration_date
+    entity: disaster_declaration
+    column: disaster_declaration_date
+    type: date
+    description: Date declared, 1953-05-02 to 2026-12-02. disaster_begin_date and disaster_end_date give the incident period.
+  - name: declared_area
+    entity: disaster_area
+    column: fema_designated_area
+    description: Area name as FEMA wrote it, e.g. 'Lee County', 'Catahoula Parish', 'Statewide', or a tribal area.
+  - name: declared_county
+    entity: disaster_area
+    column: county_geo_id
+    description: County geo_id ('geoId/12071'); NULL for statewide and tribal areas. state_geo_id gives the state.
+
+  # ---- Mission assignments ----
+  - name: mission_agency
+    entity: mission_assignment
+    column: requesting_agency
+    description: >
+      The federal agency given the mission (despite the column name): 'DOD',
+      'GSA', 'EPA', 'HHS', 'DOT', 'USCG', 'VA', Army Corps of Engineers
+      districts ('COE-SAD', 'COE-NAD', ...).
+  - name: mission_type
+    entity: mission_assignment
+    column: mission_assignment_type
+    description: "'Federal Operations Support (FOS)', 'Direct Federal Assistance (DFA)' or 'Technical Assistance (TA)'."
+  - name: mission_obligation_date
+    entity: mission_assignment
+    column: obligation_date
+    type: date
+    description: Date the money was obligated, 2012-02-02 to 2026-09-30.
+
+  # ---- Flood claims ----
+  - name: flood_event
+    entity: flood_claim
+    column: flood_event
+    description: >
+      Named event, e.g. 'Hurricane Katrina', 'Hurricane Harvey', 'Hurricane
+      Sandy', 'Hurricane Helene', 'Hurricane Ian', or the generic 'Flooding'.
+      NULL on 28% of claims.
+  - name: claim_date_of_loss
+    entity: flood_claim
+    column: date_of_loss
+    type: date
+    description: Date water first entered the building, 1978-01-01 to 2026-11-14.
+  - name: claim_cause
+    entity: flood_claim
+    column: cause_of_damage
+    description: >
+      'Accumulation of rainfall or snowmelt' (44%), 'Tidal water overflow'
+      (25%), 'Stream, river, or lake overflow' (20%), 'Other causes', ...
+  - name: claim_occupancy_type
+    entity: flood_claim
+    column: occupancy_type
+    description: >
+      Building use. Labels changed over time, so 'Single family residence'
+      and 'Single-family Residential Building' are the same thing (likewise
+      'Non-Residential building' / 'Non-Residential Building'). Group with
+      ILIKE, e.g. ILIKE 'single%family%'.
+  - name: claim_flood_zone
+    entity: flood_claim
+    column: policy_rated_flood_zone
+    description: >
+      Flood zone the policy was rated in (current_flood_zone is NULL on 71%
+      of claims, so prefer this one). Labels, not zone codes:
+      'Special Flood with Base Flood Elevation on FIRM' = zones AE and A1-A30
+      (numbered variants like '... (8)'); 'Special Flood with no Base Flood
+      Elevation on FIRM' = zone A; 'Velocity Flood with Base Flood Elevation
+      on FIRM' = coastal V/VE; 'Special Flood with Shallow Ponding' = AH;
+      'Special Flood with Sheet Flow' = AO; 'Minimal/Moderate Flood from
+      Primary Water Source' = X; 'Moderate Flood ...' = B; 'Minimal Flood
+      ...' = C. All 'Special' and 'Velocity' zones are the high-risk Special
+      Flood Hazard Area.
+  - name: claim_state
+    entity: flood_claim
+    column: state_geo_id
+    description: State geo_id ('geoId/22'); county_geo_id, zip_geo_id and census_tract_id give finer places.
+
+  # ---- Flood policies ----
+  - name: policy_effective_date
+    entity: flood_policy
+    column: policy_effective_date
+    type: date
+    description: Start of the policy term, 2009-01-01 to 2026-09-30. policy_termination_date is the end; policy_cancellation_date is set if cancelled early.
+  - name: policy_occupancy_type
+    entity: flood_policy
+    column: occupancy_type
+    description: >
+      'Single-family Residential Building' (most policies), 'Non-Residential
+      Building', 'Single Residential Unit within a Multi-Unit Building',
+      'Residential Condo Association seeking Coverage on a Building with 1+
+      Units', 'Residential Mobile/Manufactured Home', ...
+  - name: policy_flood_zone
+    entity: flood_policy
+    column: policy_rated_flood_zone
+    description: Same labels as claim_flood_zone. current_flood_zone is NULL on about a third of recent policies.
+  - name: policy_state
+    entity: flood_policy
+    column: state_geo_id
+    description: State geo_id; county_geo_id and zip_geo_id give finer places.
+
+metrics:
+  - name: declaration_count
+    entity: disaster_declaration
+    expression: COUNT(*)
+    additivity: Sums across types and years.
+    description: Number of state declarations. One event in three states counts 3.
+  - name: individual_assistance_amount
+    entity: disaster_declaration
+    expression: SUM(approved_individual_and_households_program_amount)
+    unit: USD
+    additivity: Sums across declarations.
+    description: Aid approved for individuals and households ($40.6 billion in total). NULL when the program was not declared.
+  - name: public_assistance_amount
+    entity: disaster_declaration
+    expression: SUM(state_obligated_public_assistance_amount)
+    unit: USD
+    additivity: Sums across declarations.
+    description: Public Assistance grants obligated to states and local governments ($290.5 billion in total).
+  - name: mission_obligation_amount
+    entity: mission_assignment
+    expression: SUM(obligation_amount)
+    unit: USD
+    additivity: Sums across rows, missions and disasters (amendments net out).
+    description: Net money FEMA obligated to other agencies ($24.1 billion in total).
+  - name: flood_claim_count
+    entity: flood_claim
+    expression: COUNT(*)
+    additivity: Sums across groups and years.
+    description: Number of NFIP claims, paid or not (non_payment_reason_building is set for unpaid ones).
+  - name: flood_claim_amount_paid
+    entity: flood_claim
+    expression: >
+      SUM(COALESCE(amount_paid_on_building_claim, 0)
+          + COALESCE(amount_paid_on_contents_claim, 0)
+          + COALESCE(amount_paid_on_increased_cost_of_compliance_claim, 0))
+    unit: USD
+    additivity: Sums across groups and years.
+    description: Total paid on claims (building + contents + increased cost of compliance). Hurricane Katrina is the largest event at $16.3 billion.
+  - name: flood_building_damage
+    entity: flood_claim
+    expression: SUM(building_damage_amount)
+    unit: USD
+    additivity: Sums across groups and years.
+    description: Adjuster-estimated damage to buildings, paid or not.
+  - name: policies_in_force
+    entity: flood_policy
+    expression: SUM(policy_count)
+    filters:
+      - "policy_effective_date <= '<as-of date>'"
+      - "policy_termination_date > '<as-of date>'"
+      - "(policy_cancellation_date IS NULL OR policy_cancellation_date > '<as-of date>')"
+    unit: insured units
+    additivity: Sums across places for one as-of date. Never sum across dates.
+    description: >
+      Policies in force on a date (4.66 million on 2024-06-30, in line with
+      FEMA's published count). policy_count is insured units, above 1 for
+      some condo and multi-unit policies, so SUM it rather than COUNT(*).
+      Use an as-of date no later than 2026-09-30.
+  - name: coverage_in_force
+    entity: flood_policy
+    expression: SUM(total_building_insurance_coverage + total_contents_insurance_coverage)
+    filters:
+      - "policy_effective_date <= '<as-of date>'"
+      - "policy_termination_date > '<as-of date>'"
+      - "(policy_cancellation_date IS NULL OR policy_cancellation_date > '<as-of date>')"
+    unit: USD
+    additivity: Sums across places for one as-of date. Never sum across dates.
+    description: Building plus contents coverage of the policies in force on a date.
+  - name: premium_written
+    entity: flood_policy
+    expression: SUM(total_insurance_premium_of_the_policy)
+    unit: USD
+    additivity: Sums across policy terms; group by YEAR(policy_effective_date).
+    description: Premium of the policy terms that started in a period (about $4 billion a year). Negative values are refunds.
+
+verified_queries:
+  - question: How many disaster declarations of each type were there each year since 2020?
+    sql: |
+      SELECT YEAR(disaster_declaration_date) AS year, disaster_type, COUNT(*) AS declarations
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_DISASTER_DECLARATION_INDEX
+      WHERE disaster_declaration_date >= '2020-01-01'
+      GROUP BY year, disaster_type
+      ORDER BY year, declarations DESC
+  - question: Which counties have had the most major disaster declarations since 2000?
+    sql: |
+      SELECT g.geo_name AS county, s.geo_name AS state, COUNT(DISTINCT a.disaster_id) AS major_disasters
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_DISASTER_DECLARATION_AREAS_INDEX a
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_DISASTER_DECLARATION_INDEX d ON d.disaster_id = a.disaster_id
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = a.county_geo_id
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX s ON s.geo_id = a.state_geo_id
+      WHERE d.disaster_declaration_type = 'Disaster Declaration'
+        AND d.disaster_declaration_date >= '2000-01-01'
+      GROUP BY county, state
+      ORDER BY major_disasters DESC
+      LIMIT 10
+  - question: Which flood events cost the NFIP the most in claims?
+    sql: |
+      SELECT flood_event, COUNT(*) AS claims,
+             SUM(COALESCE(amount_paid_on_building_claim, 0)
+                 + COALESCE(amount_paid_on_contents_claim, 0)
+                 + COALESCE(amount_paid_on_increased_cost_of_compliance_claim, 0)) AS amount_paid_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_NATIONAL_FLOOD_INSURANCE_PROGRAM_CLAIM_INDEX
+      WHERE flood_event IS NOT NULL AND flood_event <> 'Flooding'
+      GROUP BY flood_event
+      ORDER BY amount_paid_usd DESC
+      LIMIT 10
+  - question: How many flood insurance policies were in force in each state on 2026-09-30?
+    sql: |
+      SELECT g.geo_name AS state, SUM(p.policy_count) AS policies_in_force,
+             SUM(p.total_building_insurance_coverage + p.total_contents_insurance_coverage) AS coverage_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_NATIONAL_FLOOD_INSURANCE_PROGRAM_POLICY_INDEX p
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = p.state_geo_id
+      WHERE p.policy_effective_date <= '2026-09-30' AND p.policy_termination_date > '2026-09-30'
+        AND (p.policy_cancellation_date IS NULL OR p.policy_cancellation_date > '2026-09-30')
+      GROUP BY state
+      ORDER BY policies_in_force DESC
+      LIMIT 10
+  - question: How much did NFIP pay on flood claims each year since 2016?
+    sql: |
+      SELECT YEAR(date_of_loss) AS year, COUNT(*) AS claims,
+             SUM(COALESCE(amount_paid_on_building_claim, 0)
+                 + COALESCE(amount_paid_on_contents_claim, 0)
+                 + COALESCE(amount_paid_on_increased_cost_of_compliance_claim, 0)) AS amount_paid_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_NATIONAL_FLOOD_INSURANCE_PROGRAM_CLAIM_INDEX
+      WHERE date_of_loss >= '2016-01-01'
+      GROUP BY year
+      ORDER BY year
+  - question: Which agencies received the most FEMA mission assignment money, net of amendments, since 2020?
+    sql: |
+      SELECT requesting_agency AS agency, COUNT(DISTINCT mission_assignment_id) AS missions,
+             SUM(obligation_amount) AS net_obligation_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_MISSION_ASSIGNMENT_INDEX
+      WHERE obligation_date >= '2020-01-01'
+      GROUP BY agency
+      ORDER BY net_obligation_usd DESC
+      LIMIT 10

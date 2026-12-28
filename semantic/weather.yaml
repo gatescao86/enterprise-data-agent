@@ -1,0 +1,331 @@
+domain: weather
+description: >
+  Weather observations, forecasts and alerts: NOAA daily station records
+  (temperature, precipitation, snow, wind; ~90k stations worldwide, 2000 to
+  2026-09), National Weather Service hourly observations (2024-08 to
+  2026-09), NWS forecasts by county (to late 2026) and weather alerts by
+  county (2024-08 to 2026-12), plus Pacific Northwest river water-supply
+  forecasts and a small sample of airport METAR/TAF reports.
+synonyms: [weather, temperature, rainfall, precipitation, snowfall, snow, wind, heat, storms, weather alerts, warnings, tornado warning, flood warning, heat advisory, forecast, NOAA, NWS, weather stations, climate, water supply, runoff]
+
+entities:
+  # ---- NOAA daily (GHCN-Daily) ----
+  - name: noaa_station
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NOAA_WEATHER_STATION_INDEX
+    primary_key: noaa_weather_station_id
+    description: >
+      90,707 stations (65,795 in the US, then Australia, Canada, Mexico), with
+      name, country/state/ZIP geo_ids, latitude, longitude and elevation.
+      Airport stations have ids starting 'USW' (Atlanta Hartsfield-Jackson =
+      USW00013874); most US stations are CoCoRaHS volunteer rain gauges that
+      report precipitation only. Find a station by name (ILIKE) or state_geo_id.
+  - name: noaa_daily_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NOAA_WEATHER_METRICS_ATTRIBUTES
+    primary_key: variable
+    description: >
+      140 daily variables: temperatures, precipitation, snowfall, snow depth,
+      wind, soil temperatures and weather-type flags (Boolean, 1 = observed).
+      Several have variants for data-quality notes ('..._trace_of_...',
+      '..._missing_presumed_zero_...'); use the plain codes below.
+  - name: noaa_daily
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NOAA_WEATHER_METRICS_TIMESERIES
+    primary_key: [noaa_weather_station_id, variable, date]
+    description: >
+      1.0 BILLION rows: one value per station, variable and day, 2000 to
+      2026-09-22. ALWAYS filter on noaa_weather_station_id (or a short list)
+      and a date range, or queries time out. Units are metric: degrees
+      Celsius, millimeters, meters per second. Days with nothing reported have
+      no row (Atlanta airport has precipitation rows on 242 of 265 days in 2026).
+
+  # ---- NWS observations, forecasts, alerts ----
+  - name: nws_station
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NWS_WEATHER_STATION_INDEX
+    primary_key: nws_weather_station_id
+    description: >
+      80,378 NWS observation stations with county and state geo_ids, location,
+      forecast zone and time zone. Airport stations use the ICAO code
+      (KATL = Atlanta, KJFK = New York JFK).
+  - name: nws_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NWS_WEATHER_ATTRIBUTES
+    primary_key: variable
+    description: >
+      38 hourly variables: temperature, dew_point, heat_index, wind_chill
+      (Celsius), relative_humidity (percent), wind_speed and wind_gust (km/h),
+      wind_direction, barometric_pressure and sea_level_pressure (Pascal),
+      visibility (meters) and 26 cloud-layer heights.
+  - name: nws_observation
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NWS_WEATHER_TIMESERIES
+    primary_key: null # not checked: 12.6 billion rows
+    description: >
+      12.6 BILLION rows of observations, several per hour per station
+      (timestamp is local station time, NTZ), 2024-08 to 2026-09-22. ALWAYS
+      filter on nws_weather_station_id and a timestamp range. quality_flag
+      says whether a value passed QC.
+  - name: nws_forecast
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NWS_WEATHER_FORECAST_EVENTS
+    primary_key: null # one row per forecast period per issue
+    description: >
+      6.1 BILLION forecast rows by county geo_id ('geoId/13121' = Fulton
+      County, GA), from 2024-08 to the latest issue (2026-12-22). forecast_type
+      is 'Hourly' or 'Time of Day' (12-hour periods named 'Tonight', 'Monday
+      Night'). Every period is re-forecast many times: keep the newest
+      generated_timestamp. TEMPERATURE IS FAHRENHEIT here (unlike
+      observations); precipitation is the chance of precipitation as a
+      FRACTION (0.98 = 98%).
+  - name: weather_alert
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NWS_WEATHER_ALERT_EVENTS
+    primary_key: null # one row per alert message per county
+    description: >
+      3.9M rows: each NWS alert message repeated for every county it covers
+      (894k distinct nws_alert_id), sent 2024-08 to 2026-12-23. alert_type is
+      Alert, Update or Cancel, so count DISTINCT nws_alert_id with alert_type
+      = 'Alert' to count events, and drop alert_status = 'Test'. event_type is
+      the product ('Severe Thunderstorm Warning', 'Heat Advisory', ...);
+      event_severity is Extreme, Severe, Moderate, Minor or Unknown.
+  - name: alert_relationship
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NWS_WEATHER_ALERT_RELATIONSHIPS
+    primary_key: null # each link appears twice, as Parent Alert and Child Alert
+    description: Links between alert messages (an update to its original), each pair stored both ways.
+  - name: nws_zone
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NWS_WEATHER_ZONE_INDEX
+    primary_key: nws_weather_zone_id
+    description: 4,921 NWS forecast zones (public 4,175, coastal, offshore) with state, stations in the zone and radar.
+
+  # ---- other ----
+  - name: water_supply_station
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NOAA_NWRFC_STATION_INDEX
+    primary_key: station_id
+    description: 123 river forecast points of the Northwest River Forecast Center, e.g. 'SNAKE - BROWNLEE DAM'.
+  - name: water_supply_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NOAA_NWRFC_WATER_SUPPLY_ATTRIBUTES
+    primary_key: variable
+    description: 18 variables, listed under water_supply_variable below.
+  - name: water_supply_forecast
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NOAA_NWRFC_WATER_SUPPLY_TIMESERIES
+    primary_key: null # not checked
+    description: >
+      24.6M rows, daily from 2025-06 to 2026-09-22: seasonal runoff forecasts
+      per station, water_year and fcst_period ('APR-JUL', 'JAN-SEP', ...).
+      Each forecast is stored once per measurement_method (ESP0 = no future
+      precipitation, ESP10 = with 10-day precipitation forecast, ESPM = another
+      run), and around September two water_years overlap: filter one
+      fcst_period, one measurement_method (use 'ESP10') and one water_year, or
+      values triple-count. Volumes are thousand acre-feet; the _pct_avg
+      variables are percent numbers of the 1991-2020 average (81 = 81%).
+  - name: airport_metar
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AWC_METAR_TIMESERIES
+    primary_key: null
+    description: Only 78 rows from 8 stations (Feb-Sep 2026); a sample, not a usable history. value is TEXT.
+  - name: airport_taf
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AWC_TAF_TIMESERIES
+    primary_key: null
+    description: Only 65 rows from 5 stations (Feb-Jul 2026); a sample. value is TEXT.
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: County and state names for geo_ids.
+
+relationships:
+  - from: noaa_daily.noaa_weather_station_id
+    to: noaa_station.noaa_weather_station_id
+    type: many_to_one
+  - from: noaa_daily.variable
+    to: noaa_daily_attributes.variable
+    type: many_to_one
+  - from: nws_observation.nws_weather_station_id
+    to: nws_station.nws_weather_station_id
+    type: many_to_one
+  - from: nws_observation.variable
+    to: nws_attributes.variable
+    type: many_to_one
+  - from: nws_station.county_geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: nws_forecast.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: weather_alert.county_geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: alert_relationship.nws_alert_id
+    to: weather_alert.nws_alert_id
+    type: many_to_many
+  - from: water_supply_forecast.station_id
+    to: water_supply_station.station_id
+    type: many_to_one
+
+dimensions:
+  - name: noaa_daily_variable
+    entity: noaa_daily
+    column: variable
+    description: Main daily variables (metric units).
+    values:
+      maximum_temperature: Daily high (degrees C).
+      minimum_temperature: Daily low (degrees C).
+      precipitation: Daily precipitation (mm).
+      snowfall: Daily snowfall (mm).
+      snow_depth: Snow on the ground (mm).
+      average_daily_wind_speed: Average wind speed (m/s).
+      peak_gust_wind_speed: Peak gust (m/s).
+      weather_type_thunder: Thunder observed (1 when observed; no row otherwise).
+  - name: nws_variable
+    entity: nws_observation
+    column: variable
+    values:
+      temperature: Air temperature (degrees C).
+      dew_point: Dew point (degrees C).
+      heat_index: Heat index (degrees C).
+      relative_humidity: Relative humidity (percent).
+      wind_speed: Wind speed (km/h).
+      wind_gust: Wind gust (km/h).
+      visibility: Visibility (meters).
+      barometric_pressure: Station pressure (Pascal).
+  - name: alert_event_type
+    entity: weather_alert
+    column: event_type
+    description: >
+      NWS product. Most common: Special Weather Statement, Severe Thunderstorm
+      Warning, Heat Advisory, Winter Weather Advisory, Wind Advisory, Dense
+      Fog Advisory, Flood Watch, Red Flag Warning, Flood Warning; also Tornado
+      Watch, Tornado Warning, Flash Flood Warning, Winter Storm Warning,
+      Extreme Heat Warning, Extreme Cold Warning, Test Message.
+  - name: alert_severity
+    entity: weather_alert
+    column: event_severity
+    values:
+      Extreme: Extraordinary threat to life or property.
+      Severe: Significant threat.
+      Moderate: Possible threat.
+      Minor: Minimal threat.
+      Unknown: Not given.
+  - name: alert_type
+    entity: weather_alert
+    column: alert_type
+    values:
+      Alert: The first message of an alert. Count these.
+      Update: A later message updating an alert.
+      Cancel: A cancellation.
+  - name: alert_county
+    entity: weather_alert
+    column: county_geo_id
+    description: County covered ('geoId/13121'). A state's counties share its 2-digit prefix (geoId/13%).
+  - name: alert_sent
+    entity: weather_alert
+    column: sent_timestamp
+    type: timestamp
+  - name: measurement_method
+    entity: water_supply_forecast
+    column: measurement_method
+    values:
+      ESP10: Ensemble forecast using the 10-day precipitation forecast (the usual choice).
+      ESP0: Ensemble forecast with no future precipitation.
+      ESPM: Alternate ensemble run.
+  - name: forecast_type
+    entity: nws_forecast
+    column: forecast_type
+    values:
+      Hourly: One row per forecast hour.
+      Time of Day: 12-hour periods (forecast_name 'Today', 'Tonight', 'Tuesday Night').
+  - name: water_supply_variable
+    entity: water_supply_forecast
+    column: variable
+    values:
+      fcst_50%_exceedance: Most likely seasonal runoff forecast (thousand acre-feet).
+      fcst_50%_exceedance_pct_avg: Most likely forecast as a percent of the 1991-2020 average.
+      fcst_10%_exceedance: High-end forecast (10% chance of exceeding).
+      fcst_90%_exceedance: Low-end forecast (90% chance of exceeding).
+      current_year_runoff: Observed runoff so far this water year (KAF).
+      current_year_runoff_pct_avg: Observed runoff as a percent of average.
+      historical_avg: 1991-2020 average runoff for the period (KAF).
+  - name: station_state
+    entity: noaa_station
+    column: state_geo_id
+    description: State of a NOAA station as a geo_id ('geoId/13').
+  - name: county
+    entity: geography
+    column: geo_name
+
+metrics:
+  - name: total_precipitation_mm
+    entity: noaa_daily
+    expression: SUM(value)
+    filters: ["variable = 'precipitation'"]
+    unit: mm
+    additivity: Sums across days for one station. Average (not sum) across stations.
+    description: Precipitation over a period at a station.
+  - name: average_high_c
+    entity: noaa_daily
+    expression: AVG(value)
+    filters: ["variable = 'maximum_temperature'"]
+    unit: degrees C
+    additivity: Not additive; average over days or stations.
+    description: Average daily high temperature.
+  - name: alert_count
+    entity: weather_alert
+    expression: COUNT(DISTINCT nws_alert_id)
+    filters: ["alert_type = 'Alert'", "alert_status = 'Actual'"]
+    unit: alerts
+    additivity: Distinct count; recompute for each grouping (one alert can cover many counties).
+    description: Number of distinct NWS alerts issued.
+
+verified_queries:
+  - question: What were the daily highs, lows and rainfall at Atlanta's airport over the last two weeks of data?
+    sql: |
+      SELECT date,
+             MAX(IFF(variable = 'maximum_temperature', value, NULL)) AS high_c,
+             MAX(IFF(variable = 'minimum_temperature', value, NULL)) AS low_c,
+             MAX(IFF(variable = 'precipitation', value, NULL)) AS precipitation_mm
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NOAA_WEATHER_METRICS_TIMESERIES
+      WHERE noaa_weather_station_id = 'USW00013874'
+        AND variable IN ('maximum_temperature', 'minimum_temperature', 'precipitation')
+        AND date >= '2026-09-09'
+      GROUP BY date
+      ORDER BY date
+  - question: How much rain fell in Atlanta each month of 2026?
+    sql: |
+      SELECT DATE_TRUNC('month', date) AS month, SUM(value) AS precipitation_mm, COUNT(*) AS days_reported
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NOAA_WEATHER_METRICS_TIMESERIES
+      WHERE noaa_weather_station_id = 'USW00013874' AND variable = 'precipitation'
+        AND date >= '2026-01-01'
+      GROUP BY month
+      ORDER BY month
+  - question: What were the hourly temperature and humidity at KATL on September 21, 2026?
+    sql: |
+      SELECT DATE_TRUNC('hour', timestamp) AS hour,
+             AVG(IFF(variable = 'temperature', value, NULL)) AS temperature_c,
+             AVG(IFF(variable = 'relative_humidity', value, NULL)) AS humidity_pct
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NWS_WEATHER_TIMESERIES
+      WHERE nws_weather_station_id = 'KATL'
+        AND variable IN ('temperature', 'relative_humidity')
+        AND timestamp >= '2026-09-21' AND timestamp < '2026-09-22'
+      GROUP BY hour
+      ORDER BY hour
+  - question: Which kinds of weather alerts were issued most often for Georgia counties in 2026?
+    sql: |
+      SELECT event_type, COUNT(DISTINCT nws_alert_id) AS alerts
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NWS_WEATHER_ALERT_EVENTS
+      WHERE county_geo_id LIKE 'geoId/13%'
+        AND alert_type = 'Alert' AND alert_status = 'Actual'
+        AND sent_timestamp >= '2026-01-01'
+      GROUP BY event_type
+      ORDER BY alerts DESC
+      LIMIT 10
+  - question: What is the latest forecast for Fulton County, Georgia?
+    sql: |
+      SELECT forecast_name, start_timestamp, temperature AS temperature_f, precipitation AS chance_of_precip,
+             short_forecast
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NWS_WEATHER_FORECAST_EVENTS
+      WHERE geo_id = 'geoId/13121' AND forecast_type = 'Time of Day'
+        AND generated_timestamp = (SELECT MAX(generated_timestamp)
+                                   FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NWS_WEATHER_FORECAST_EVENTS
+                                   WHERE geo_id = 'geoId/13121' AND forecast_type = 'Time of Day')
+      ORDER BY start_timestamp
+  - question: Which Northwest rivers have the lowest April-July water supply forecast, relative to average?
+    sql: |
+      SELECT location, value AS forecast_pct_of_average
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NOAA_NWRFC_WATER_SUPPLY_TIMESERIES
+      WHERE variable = 'fcst_50%_exceedance_pct_avg' AND fcst_period = 'APR-JUL'
+        AND measurement_method = 'ESP10' AND water_year = 2027
+        AND date = (SELECT MAX(date) FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NOAA_NWRFC_WATER_SUPPLY_TIMESERIES)
+      ORDER BY forecast_pct_of_average
+      LIMIT 10

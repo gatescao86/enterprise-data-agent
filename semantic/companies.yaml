@@ -1,0 +1,192 @@
+domain: companies
+description: >
+  A master directory of 2.9M companies that links identifiers across
+  sources (CIK, EIN, LEI, PermID, ticker, web domain, OpenFIGI and PermID
+  securities), plus company characteristics (address, SIC industry, legal
+  structure), a small parent-subsidiary list, and 676k transcripts of
+  earnings calls, conferences, investor days and shareholder meetings
+  (2010 to 2026-09).
+synonyms: [companies, company directory, company identifiers, ticker lookup, CIK, LEI, PermID, FIGI, OpenFIGI, ISIN alternative, company domain, website, subsidiaries, parent company, earnings calls, earnings call transcripts, conference calls, investor day, transcripts, securities master]
+
+# Conventions:
+# - company_id (a hash) is the key across COMPANY_* tables, and is the same
+#   company_id used in the sec domain (SEC_CIK_INDEX.company_id,
+#   SEC_METRICS_TIMESERIES.company_id).
+# - To go from a ticker to anything else: COMPANY_INDEX.primary_ticker
+#   ('AAPL') -> company_id / cik / permid_company_id. Only 29k companies have
+#   a ticker; 716k have a CIK.
+# - Transcripts: keep transcript_type = 'SPEAKERS_ANNOTATED' (or 'RAW'),
+#   since most events appear once in each form. An event can also have 2-3
+#   versions of the same type (re-processed copies): keep the latest
+#   updated_at per company_id and event_timestamp, and count events with
+#   COUNT(DISTINCT company_id, event_timestamp). transcript is a VARIANT:
+#   transcript:paragraphs is an ARRAY of {speaker, text}, and
+#   transcript:speaker_mapping (when present) names the speakers.
+
+entities:
+  - name: company
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_INDEX
+    primary_key: company_id
+    description: >
+      2,940,796 companies (entity_level always 'Corporate') with name, EIN,
+      CIK (TEXT, 10 digits), LEI (ARRAY), PermID, primary ticker and exchange
+      ('NAS' NASDAQ, 'NYS' NYSE) and global_tickers.
+  - name: characteristic
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_CHARACTERISTICS
+    primary_key: [company_id, relationship_type]
+    description: >
+      11.7M key-value facts per company (relationship_type, value TEXT):
+      business_address_line1/city/state/zip/country, company_legal_structure,
+      sec_industry_group, sic_code, sic_description, ein, lei, cik. SIC is
+      filled for only 38,911 companies.
+  - name: corporate_family
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_RELATIONSHIPS
+    primary_key: null
+    description: Only 848 rows (424 parent-subsidiary pairs stored both ways, e.g. KERING - GUCCIO GUCCI SPA). Not a complete ownership tree.
+  - name: company_domain
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_DOMAIN_RELATIONSHIPS
+    primary_key: [company_id, domain_id]
+    description: 323,478 web domains of companies (Apple -> apple.com).
+  - name: company_security
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_SECURITY_RELATIONSHIPS
+    primary_key: null
+    description: 1.04M links from companies to securities by id type (openfigi_figi_id 849k, openfigi_composite_id, openfigi_share_class_id, permid_quote_id, permid_security_id).
+  - name: openfigi_security
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENFIGI_SECURITY_INDEX
+    primary_key: top_level_openfigi_id
+    description: >
+      127,023 securities (equity 90k, corporate bonds, munis, money market,
+      mortgage, preferred) at share-class level with name, primary ticker,
+      security_type ARRAY ('Common Stock', 'Canadian DR'), global tickers,
+      FIGIs and exchange codes. One ticker can map to several securities
+      (AAPL common stock and AAPL Canadian depositary receipt).
+  - name: permid_security
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.PERMID_SECURITY_INDEX
+    primary_key: permid_security_id
+    description: 27,713 LSEG PermID securities with ticker, exchange, asset class and status (Active / Inactive).
+  - name: transcript
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_EVENT_TRANSCRIPT_ATTRIBUTES
+    primary_key: null # an event usually has a RAW and a SPEAKERS_ANNOTATED row, sometimes several
+    description: >
+      675,632 transcripts with company, cik, primary_ticker, event_type,
+      event_title, event_timestamp, fiscal_period and fiscal_year (TEXT, often
+      null for non-earnings events) and transcript (VARIANT). Earnings calls
+      are 75%. Coverage has gaps (Apple has no calls for fiscal 2025 Q2-Q4),
+      so say when an expected call is missing. Large: filter on
+      primary_ticker or company_id first.
+
+relationships:
+  - from: characteristic.company_id
+    to: company.company_id
+    type: many_to_one
+  - from: corporate_family.company_id
+    to: company.company_id
+    type: many_to_one
+  - from: company_domain.company_id
+    to: company.company_id
+    type: many_to_one
+  - from: company_security.company_id
+    to: company.company_id
+    type: many_to_one
+  - from: transcript.company_id
+    to: company.company_id
+    type: many_to_one
+  - from: company_security.security_id
+    to: openfigi_security.top_level_openfigi_id
+    type: many_to_one
+  - from: company_security.security_id
+    to: permid_security.permid_security_id
+    type: many_to_one
+
+dimensions:
+  - name: ticker
+    entity: company
+    column: primary_ticker
+  - name: exchange
+    entity: company
+    column: primary_exchange_name
+  - name: characteristic_type
+    entity: characteristic
+    column: relationship_type
+    description: Fact name, e.g. business_address_state, sic_description, company_legal_structure, sec_industry_group.
+  - name: event_type
+    entity: transcript
+    column: event_type
+    description: >
+      'Earnings Call', 'Conference', 'Annual General Meeting', 'Update /
+      Briefing', 'Investor Day', 'M&A Announcement', 'Product Launch', and others.
+  - name: transcript_type
+    entity: transcript
+    column: transcript_type
+    values:
+      SPEAKERS_ANNOTATED: Paragraphs tagged with speaker numbers.
+      RAW: Plain transcript.
+  - name: event_time
+    entity: transcript
+    column: event_timestamp
+    type: timestamp
+  - name: security_asset_class
+    entity: openfigi_security
+    column: asset_class
+    description: "'Equity', 'Corp', 'Muni', 'M-Mkt', 'Mtge', 'Pfd', 'Govt', 'Index'."
+
+metrics:
+  - name: company_count
+    entity: company
+    expression: COUNT(*)
+    unit: companies
+    additivity: Additive.
+    description: Number of companies.
+  - name: transcript_count
+    entity: transcript
+    expression: COUNT(DISTINCT company_id, event_timestamp)
+    filters: ["transcript_type = 'SPEAKERS_ANNOTATED'"]
+    unit: transcripts
+    additivity: Additive.
+    description: Number of event transcripts.
+
+verified_queries:
+  - question: What are Apple's identifiers (CIK, LEI, PermID, EIN, website)?
+    sql: |
+      SELECT c.company_name, c.cik, c.ein, c.lei, c.permid_company_id, c.primary_exchange_name, d.domain_id AS website
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_INDEX c
+      LEFT JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_DOMAIN_RELATIONSHIPS d ON d.company_id = c.company_id
+      WHERE c.primary_ticker = 'AAPL'
+  - question: Which company owns the domain nvidia.com, and what is its ticker?
+    sql: |
+      SELECT c.company_name, c.primary_ticker, c.cik
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_DOMAIN_RELATIONSHIPS d
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_INDEX c ON c.company_id = d.company_id
+      WHERE d.domain_id = 'nvidia.com'
+  - question: List Apple's recent earnings call transcripts.
+    sql: |
+      SELECT event_timestamp, event_title, fiscal_year, fiscal_period,
+             ARRAY_SIZE(transcript:paragraphs) AS paragraphs
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_EVENT_TRANSCRIPT_ATTRIBUTES
+      WHERE primary_ticker = 'AAPL' AND event_type = 'Earnings Call'
+        AND transcript_type = 'SPEAKERS_ANNOTATED'
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY event_timestamp ORDER BY updated_at DESC) = 1
+      ORDER BY event_timestamp DESC
+      LIMIT 8
+  - question: Show the opening remarks of Apple's latest earnings call.
+    sql: |
+      SELECT t.event_timestamp, p.index AS paragraph, p.value:speaker::NUMBER AS speaker,
+             LEFT(p.value:text::STRING, 400) AS text
+      FROM (
+        SELECT event_timestamp, transcript
+        FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_EVENT_TRANSCRIPT_ATTRIBUTES
+        WHERE primary_ticker = 'AAPL' AND event_type = 'Earnings Call'
+          AND transcript_type = 'SPEAKERS_ANNOTATED'
+        ORDER BY event_timestamp DESC
+        LIMIT 1
+      ) t,
+      LATERAL FLATTEN(input => t.transcript:paragraphs) p
+      WHERE p.index < 5
+      ORDER BY p.index
+  - question: How many earnings call transcripts are there per year?
+    sql: |
+      SELECT YEAR(event_timestamp) AS year, COUNT(DISTINCT company_id, event_timestamp) AS earnings_calls
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_EVENT_TRANSCRIPT_ATTRIBUTES
+      WHERE event_type = 'Earnings Call' AND transcript_type = 'SPEAKERS_ANNOTATED'
+      GROUP BY year
+      ORDER BY year

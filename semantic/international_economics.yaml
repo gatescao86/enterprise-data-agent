@@ -1,0 +1,497 @@
+domain: international_economics
+description: >
+  Country-level economic statistics for the whole world: World Bank development
+  indicators (GDP, population, inflation, debt, social and ESG data), IMF
+  financial statistics, balance of payments and commodity prices, OECD
+  unemployment, prices and social spending, BIS central bank policy rates,
+  credit and property prices, ECB euro-area inflation (HICP), ILO labour
+  force estimates, UNIDO manufacturing statistics, and WTO merchandise trade,
+  services trade and tariffs. Mostly 1960 to 2026.
+synonyms: [world economy, global economy, countries, country comparison, GDP by country, World Bank, IMF, OECD, BIS, ECB, ILO, UNIDO, WTO, central bank rates, policy rates, euro area inflation, HICP, tariffs, exports, imports, trade balance, commodity prices, gold price, oil price, emerging markets]
+
+# Every source is an attributes catalog (one row per series) plus a long
+# timeseries (geo_id, variable, date, value). Filter the timeseries on the
+# variable codes listed below; search the catalog's variable_name with ILIKE
+# for anything else. geo_id is 'country/<ISO3>' (country/USA, country/DEU) or
+# 'countryGroup/<code>' for aggregates (countryGroup/WORLD, countryGroup/XM =
+# euro area, countryGroup/EU, countryGroup/OECD, countryGroup/G7).
+#
+# PERCENT CONVENTIONS DIFFER BY SOURCE. Check before you format:
+#   fractions (0.034 = 3.4%): World Bank, BIS, ILO, WTO
+#   percent numbers (3.4 = 3.4%): IMF, OECD, ECB
+
+entities:
+  # ---- World Bank: the first place to look for a country comparison ----
+  - name: world_bank_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.WORLD_BANK_ATTRIBUTES
+    primary_key: variable
+    description: >
+      3,042 series. world_bank_source is World Development Indicators (1,383),
+      International Debt Statistics (723), Quarterly Public Sector Debt (564),
+      Quarterly External Debt Statistics (256), ESG Data (80) or Global
+      Economic Monitor (35). Codes are the source prefix plus the standard
+      World Bank code: WDI_NY.GDP.MKTP.CD, ESG_SP.DYN.LE00.IN, IDS_SP.POP.TOTL.
+      unit is USD, Percent, Local currency, Count, Index and others.
+  - name: world_bank_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.WORLD_BANK_TIMESERIES
+    primary_key: null # not checked: 12.2M rows
+    description: >
+      12.2M rows, 1960 to 2025, annual (dates are Dec 31) and some quarterly.
+      Percent series are FRACTIONS (US inflation 2024 = 0.0295, GDP growth =
+      0.0279). Indexes and counts are as published (Gini 41.8, life expectancy
+      78.9 years). geo_id includes countries and aggregates such as
+      countryGroup/WORLD, so join geography and keep level = 'Country' to rank
+      countries.
+
+  # ---- IMF ----
+  - name: imf_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_MONETARY_FUND_ATTRIBUTES
+    primary_key: variable
+    description: >
+      19,148 series. measure is Balance Of Payments (12,429), International
+      Financial Statistics (4,482: exchange rates, interest rates, prices,
+      money), Primary Commodity Price System (1,236), Coordinated Portfolio
+      Investment Survey (920), Coordinated Direct Investment Survey and a few
+      outlook tables. Codes are long snake_case names ending in
+      '_|_<unit>_|_<frequency>', and each series exists once per frequency
+      and currency (USD, EUR, National Currency).
+  - name: imf_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_MONETARY_FUND_TIMESERIES
+    primary_key: null # not checked: 95.9M rows
+    description: >
+      95.9M rows, 258 geographies. Percent series are PERCENT NUMBERS (US
+      policy rate 4.375). Coverage ends early: International Financial
+      Statistics through 2025-07 monthly, Balance of Payments and commodity
+      prices through 2025-06. Commodity prices have geo_id 'countryGroup/WORLD'.
+      counterpart_geo_id is set only for bilateral series (investment surveys).
+
+  # ---- OECD ----
+  - name: oecd_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OECD_ATTRIBUTES
+    primary_key: variable
+    description: >
+      7,303 series. Most are social spending by program (4,252) and balance of
+      payments in national currencies; also population, HICP consumer prices,
+      monthly unemployment rates, wages, GDP and the composite leading
+      indicator.
+  - name: oecd_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OECD_TIMESERIES
+    primary_key: null # not checked
+    description: >
+      3.6M rows, 54 countries plus groups (countryGroup/OECD, countryGroup/G7),
+      through 2026-08. Percent series are PERCENT NUMBERS (US unemployment 4.1).
+
+  # ---- BIS ----
+  - name: bis_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.BANK_FOR_INTERNATIONAL_SETTLEMENTS_ATTRIBUTES
+    primary_key: variable
+    description: >
+      841,654 series; 99% are international banking claims and liabilities
+      (measure 'Total claims', 'Total liabilities', ...). The useful macro
+      series follow a code pattern with the country's ISO2 code:
+      'BIS,WS_CBPOL,1.0,M.<ISO2>' policy rate (monthly; D. daily),
+      'BIS,WS_LONG_CPI,1.0,M.<ISO2>.771' CPI change from a year ago,
+      'BIS,WS_SPP,1.0,Q.<ISO2>.N.628' nominal residential property price index
+      (2010 = 100; .R. real), 'BIS,WS_TC,2.0,Q.<ISO2>.P.A.M.770.A' credit to
+      the private non-financial sector as a share of GDP. The euro area code is XM.
+  - name: bis_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.BANK_FOR_INTERNATIONAL_SETTLEMENTS_TIMESERIES
+    primary_key: null # not checked: 42.9M rows
+    description: >
+      42.9M rows, 73 countries and 2 groups, through 2026-09. Percent series are
+      FRACTIONS (Fed policy rate 0.03625; US private credit-to-GDP 1.425 =
+      142.5%). Policy rates exist for 48 countries and the euro area.
+      counterparty_geo_id is set for banking claims only.
+
+  # ---- ECB ----
+  - name: ecb_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EUROPEAN_CENTRAL_BANK_ATTRIBUTES
+    primary_key: variable
+    description: >
+      5,533 series, 98% Harmonized Index of Consumer Prices (HICP) by item, as
+      indexes, annual rates, 12-month averages and contributions; plus a few
+      residential property price series. Codes are long snake_case names.
+  - name: ecb_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EUROPEAN_CENTRAL_BANK_TIMESERIES
+    primary_key: null # not checked
+    description: >
+      18.4M rows, 32 European countries plus countryGroup/XM (euro area),
+      countryGroup/EU and countryGroup/EU28. Monthly through 2025-12 (some
+      series 2026-08). Percent series are PERCENT NUMBERS (euro-area HICP
+      inflation Dec 2025 = 1.9). Months can be missing (the headline HICP
+      series has no 2025-09 or 2025-10 rows), so do not assume 12 per year.
+
+  # ---- ILO ----
+  - name: ilo_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_LABOUR_ORGANIZATION_ATTRIBUTES
+    primary_key: variable
+    description: >
+      1,026 series: labour force, employment, unemployment, participation and
+      inactivity by sex, age, urban/rural, occupation and economic activity.
+      Facets are in columns sex ('Total', 'Male', 'Female'), age_group
+      ('Age (Youth, adults): 15+'), geography_type, occupation, economic_activity.
+  - name: ilo_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_LABOUR_ORGANIZATION_TIMESERIES
+    primary_key: null # not checked
+    description: >
+      5.8M rows through 2025. Rates are FRACTIONS (US unemployment 2025 =
+      0.0428). Modelled estimates cover nearly every country, so ILO is the
+      best source for comparing unemployment across many countries.
+
+  # ---- UNIDO ----
+  - name: unido_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.UNITED_NATIONS_INDUSTRIAL_DEVELOPMENT_ORGANIZATION_ATTRIBUTES
+    primary_key: variable
+    description: >
+      9,465 series of manufacturing statistics (INDSTAT, ISIC Revision 3):
+      value added, output, gross fixed capital formation, wages and salaries,
+      employees, female employees and establishments, by industry
+      (isic_economic_activity). EACH INDSTAT EDITION IS A SEPARATE SERIES
+      (indstat_version 'INDSTAT 2026, ISIC Revision 3', 'INDSTAT 2025, ...',
+      older 'INDSTAT 2 20xx' ones), so pick one edition, normally the latest,
+      or you will double count.
+  - name: unido_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.UNITED_NATIONS_INDUSTRIAL_DEVELOPMENT_ORGANIZATION_TIMESERIES
+    primary_key: null # not checked
+    description: >
+      9.5M rows, 190 countries, annual 1963 to 2024. value is TEXT: use
+      TRY_TO_DOUBLE(value). USD values are current US dollars, converted by
+      UNIDO; a few countries look implausible (Iran's 2023 manufacturing value
+      added is 931 billion USD), so sanity-check outliers against World Bank
+      WDI_NV.IND.MANF.ZS (manufacturing share of GDP).
+
+  # ---- WTO ----
+  - name: wto_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.WORLD_TRADE_ORGANIZATION_ATTRIBUTES
+    primary_key: variable
+    description: >
+      9.55M series; variable is a hash, so look series up by variable_name or
+      use the codes below. 99.6% are preferential tariffs by HS product
+      (measure 'Preferential tariffs'); the rest are MFN tariffs, merchandise
+      trade values and indices, commercial services trade and bilateral imports.
+  - name: wto_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.WORLD_TRADE_ORGANIZATION_TIMESERIES
+    primary_key: null # not checked: 292M rows
+    description: >
+      292M rows. The reporting country is reporting_geo_id (there is no geo_id
+      column); partner_geo_id is the partner ('countryGroup/WORLD' for totals).
+      Tariff rates are FRACTIONS (US simple average MFN tariff 2025 = 0.033).
+      Trade values are USD. Annual through 2025, some monthly series to 2026-08.
+
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: >
+      Names and levels for geo_ids. level is 'Country', 'CountryGroup' or
+      'Continent' here. Join it to show country names and to drop aggregates.
+
+relationships:
+  - from: world_bank_timeseries.variable
+    to: world_bank_attributes.variable
+    type: many_to_one
+  - from: imf_timeseries.variable
+    to: imf_attributes.variable
+    type: many_to_one
+  - from: oecd_timeseries.variable
+    to: oecd_attributes.variable
+    type: many_to_one
+  - from: bis_timeseries.variable
+    to: bis_attributes.variable
+    type: many_to_one
+  - from: ecb_timeseries.variable
+    to: ecb_attributes.variable
+    type: many_to_one
+  - from: ilo_timeseries.variable
+    to: ilo_attributes.variable
+    type: many_to_one
+  - from: unido_timeseries.variable
+    to: unido_attributes.variable
+    type: many_to_one
+  - from: wto_timeseries.variable
+    to: wto_attributes.variable
+    type: many_to_one
+  - from: world_bank_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: imf_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: oecd_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: bis_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: ecb_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: ilo_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: unido_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: wto_timeseries.reporting_geo_id
+    to: geography.geo_id
+    type: many_to_one
+
+dimensions:
+  # ---- headline series ----
+  - name: world_bank_indicator
+    entity: world_bank_timeseries
+    column: variable
+    description: Headline World Bank series (annual). Percent values are fractions.
+    values:
+      WDI_NY.GDP.MKTP.CD: GDP, current USD (US 2024 = 29.3 trillion).
+      WDI_NY.GDP.MKTP.KD: GDP, constant 2015 USD.
+      WDI_NY.GDP.MKTP.KD.ZG: Real GDP growth (fraction).
+      WDI_NY.GDP.PCAP.CD: GDP per capita, current USD.
+      WDI_NY.GDP.PCAP.PP.CD: GDP per capita, PPP, current international dollars.
+      WDI_NY.GDP.MKTP.PP.CD: GDP, PPP, current international dollars.
+      IDS_SP.POP.TOTL: Population, total (count; 234 geographies, 1960-2025).
+      WDI_FP.CPI.TOTL.ZG: Consumer price inflation (fraction).
+      ESG_SL.UEM.TOTL.ZS: Unemployment, ILO modelled estimate (fraction).
+      ESG_SP.DYN.LE00.IN: Life expectancy at birth (years).
+      ESG_SI.POV.GINI: Gini index (0-100, not a fraction).
+      WDI_NE.EXP.GNFS.ZS: Exports of goods and services as a share of GDP (fraction).
+      WDI_BN.CAB.XOKA.GD.ZS: Current account balance as a share of GDP (fraction).
+      WDI_GC.TAX.TOTL.GD.ZS: Tax revenue as a share of GDP (fraction).
+      WDI_MS.MIL.XPND.GD.ZS: Military expenditure as a share of GDP (fraction).
+      ESG_EN.GHG.ALL.PC.CE.AR5: Greenhouse gas emissions per capita (t CO2e per person).
+      GEM_DPANUSLCU: Official exchange rate, local currency per USD, period average.
+  - name: imf_indicator
+    entity: imf_timeseries
+    column: variable
+    description: Headline IMF series. Percent values are percent numbers.
+    values:
+      "international_financial_statistics_exchange_rates_domestic_currency_per_u.s._dollar_period_average_|_domestic_currency_per_usd_|_monthly": Exchange rate, local currency per USD, monthly average (Japan 2025-07 = 146.8). _annual and _quarterly versions exist.
+      "international_financial_statistics_financial_interest_rates_monetary_policyrelated_interest_rate_|_percent_percent_per_annum_|_monthly": Monetary policy rate (percent number). Coverage is patchy; prefer BIS for policy rates.
+      "international_financial_statistics_prices_consumer_price_index_all_items_|_index_|_monthly": CPI, all items (index).
+      "international_financial_statistics_prices_consumer_price_index_all_items_percentage_change_corresponding_period_previous_year_|_percent_|_annual": CPI inflation, year over year (percent number).
+      "primary_commodity_price_system_primary_commodity_prices_apsp_crude_oil($/bbl_|_usd_|_monthly": Crude oil, average spot price, USD per barrel (geo_id countryGroup/WORLD).
+      "primary_commodity_price_system_primary_commodity_prices_gold_|_usd_|_monthly": Gold, USD per troy ounce (geo_id countryGroup/WORLD).
+      "primary_commodity_price_system_primary_commodity_prices_copper_|_usd_|_monthly": Copper, USD per metric ton.
+      "primary_commodity_price_system_primary_commodity_prices_wheat_|_usd_|_monthly": Wheat, USD per metric ton.
+      "balance_of_payments_current_account_total_net_|_usd_|_annual": Current account balance, USD.
+  - name: oecd_indicator
+    entity: oecd_timeseries
+    column: variable
+    description: Headline OECD series. Percent values are percent numbers.
+    values:
+      UNEMP_UNE_LF_M_PT_LF_SUB_M_Y__T_Y_GE15_0: Unemployment rate, 15 and over, monthly, seasonally adjusted (US 2026-08 = 4.1). _Q_ quarterly, _A_ annual; _F_ / _M_ female / male; Y15T24 youth.
+      HICP_CPI__T_Q_PA_N_GY: Harmonized consumer prices, total, change over one year, quarterly (percent number).
+  - name: bis_indicator
+    entity: bis_timeseries
+    column: variable
+    description: >
+      BIS series codes are built from the ISO2 country code (US, GB, JP, CN,
+      XM = euro area). Examples for the United States. Values are fractions.
+    values:
+      BIS,WS_CBPOL,1.0,M.US: Central bank policy rate, end of month (fraction; 0.03625 in 2026-08).
+      BIS,WS_CBPOL,1.0,D.US: Central bank policy rate, daily.
+      BIS,WS_LONG_CPI,1.0,M.US.771: CPI change from a year ago, monthly (fraction).
+      BIS,WS_SPP,1.0,Q.US.N.628: Residential property prices, nominal, index 2010 = 100.
+      BIS,WS_SPP,1.0,Q.US.R.771: Residential property prices, real, change from a year ago (fraction).
+      BIS,WS_TC,2.0,Q.US.P.A.M.770.A: Credit to the private non-financial sector, share of GDP (fraction; 1.425 = 142.5%).
+      BIS,WS_TC,2.0,Q.US.H.A.M.770.A: Credit to households, share of GDP (fraction).
+      BIS,WS_TC,2.0,Q.US.G.A.M.770.A: Credit to general government, share of GDP (fraction).
+  - name: ecb_indicator
+    entity: ecb_timeseries
+    column: variable
+    description: Headline ECB series. Percent values are percent numbers.
+    values:
+      harmonized_index_of_consumer_prices_overall_index_annual_rate_of_change_eurostat_neither_seasonally_nor_working_day_adjusted_index_2005=100: HICP inflation, all items, annual rate (percent number). Use geo_id countryGroup/XM for the euro area or a country; monthly through 2025-12.
+  - name: ilo_indicator
+    entity: ilo_timeseries
+    column: variable
+    description: Headline ILO modelled estimates (annual). Rates are fractions.
+    values:
+      UNE_2EAP_SEX_AGE_RT,A_SEX_T_AGE_YTHADULT_YGE15_E: Unemployment rate, total, 15 and over (fraction; US 2025 = 0.0428).
+      UNE_2EAP_SEX_AGE_RT,A_SEX_T_AGE_YTHADULT_Y15-24_E: Youth unemployment rate, 15-24 (fraction).
+      EAP_2WAP_SEX_AGE_RT,A_SEX_T_AGE_AGGREGATE_YGE15_E: Labour force participation rate, 15 and over (fraction).
+      EMP_2WAP_SEX_AGE_RT,A_SEX_T_AGE_YTHADULT_Y15-24_E: Employment-to-population ratio, 15-24 (fraction).
+  - name: unido_indicator
+    entity: unido_timeseries
+    column: variable
+    description: Headline UNIDO series (latest INDSTAT edition). Values are TEXT.
+    values:
+      value_added_d_total_manufacturing_indstat_2026_isic_revision_3_in_usd: Manufacturing value added, current USD (US 2024 = 2.88 trillion).
+  - name: wto_indicator
+    entity: wto_timeseries
+    column: variable
+    description: Headline WTO series (hash codes). Filter partner_geo_id = 'countryGroup/WORLD' for totals.
+    values:
+      4aa959e28d971c4884c0b3e8584842af: Merchandise exports, total, annual, USD (China 2025 = 3.77 trillion).
+      3c46dde411a5c0bcc5fec078e3fed7d3: Merchandise imports, total, annual, USD.
+      82fead9028bc1a5cf0da60aec2f02bed: Commercial services exports, total, annual, USD.
+      a76aeabe20f05b63263e5d376007d60e: Commercial services imports, total, annual, USD.
+      343cf45270e2019e4eae2032323a391c: Simple average MFN applied tariff, all products (fraction).
+      70cb3fdc765f772487007ba516df4bf0: Simple average MFN applied tariff, agricultural products (fraction).
+      db3fbd4494fbeb8a30fac253f1701735: Simple average MFN applied tariff, non-agricultural products (fraction).
+
+  # ---- facets ----
+  - name: world_bank_source
+    entity: world_bank_attributes
+    column: world_bank_source
+    description: World Bank database, e.g. 'World Development Indicators', 'International Debt Statistics'.
+  - name: esg_pillar
+    entity: world_bank_attributes
+    column: esg_pillar
+    description: Environment, Social or Governance for the 80 ESG series; NULL otherwise.
+  - name: imf_dataset
+    entity: imf_attributes
+    column: measure
+    description: IMF dataset, e.g. 'Balance Of Payments', 'International Financial Statistics', 'Primary Commodity Price System'.
+  - name: oecd_measure
+    entity: oecd_attributes
+    column: measure
+    description: OECD topic, e.g. 'Public social programs', 'Consumer price index', 'Monthly unemployment rate'.
+  - name: bis_measure
+    entity: bis_attributes
+    column: measure
+    description: BIS topic, e.g. 'Central bank policy rates', 'Selected residential property prices', 'Credit to private non-financial sector'.
+  - name: ilo_sex
+    entity: ilo_attributes
+    column: sex
+    description: Total, Male or Female.
+  - name: unido_industry
+    entity: unido_attributes
+    column: isic_economic_activity
+    description: Manufacturing industry (ISIC Rev. 3), e.g. 'Motor vehicles, trailers, semi-trailers'.
+  - name: unido_edition
+    entity: unido_attributes
+    column: indstat_version
+    description: INDSTAT edition. Use one edition at a time; 'INDSTAT 2026, ISIC Revision 3' is the latest.
+  - name: wto_measure
+    entity: wto_attributes
+    column: measure
+    description: WTO topic, e.g. 'Merchandise trade values', 'MFN applied tariffs', 'Trade in commercial services', 'Preferential tariffs'.
+  - name: wto_partner
+    entity: wto_timeseries
+    column: partner_geo_id
+    description: Trading partner; 'countryGroup/WORLD' for the total with all partners.
+  - name: country
+    entity: geography
+    column: geo_name
+    description: Country or group name, e.g. 'United States', 'Germany', 'Euro Area'.
+  - name: geo_level
+    entity: geography
+    column: level
+    values:
+      Country: A country or territory (geo_id 'country/<ISO3>').
+      CountryGroup: An aggregate such as World, European Union, OECD, Eurozone or a World Bank region.
+      Continent: A continent.
+
+metrics:
+  - name: gdp_usd
+    entity: world_bank_timeseries
+    expression: SUM(value)
+    filters: ["variable = 'WDI_NY.GDP.MKTP.CD'"]
+    unit: USD
+    additivity: Sums across countries for one year (never add a country group to its members). Never sum across years.
+    description: Nominal GDP in current US dollars.
+  - name: population
+    entity: world_bank_timeseries
+    expression: SUM(value)
+    filters: ["variable = 'IDS_SP.POP.TOTL'"]
+    unit: people
+    additivity: Sums across countries for one year. Never sum across years.
+    description: Total population.
+  - name: policy_rate
+    entity: bis_timeseries
+    expression: AVG(value)
+    filters: ["variable LIKE 'BIS,WS_CBPOL,1.0,M.%'"]
+    unit: fraction
+    additivity: Not additive. Read one country and month at a time.
+    description: Central bank policy rate at month end.
+  - name: merchandise_exports
+    entity: wto_timeseries
+    expression: SUM(value)
+    filters: ["variable = '4aa959e28d971c4884c0b3e8584842af'", "partner_geo_id = 'countryGroup/WORLD'"]
+    unit: USD
+    additivity: Sums across countries for one year. Never sum across years.
+    description: Total merchandise exports to the world.
+
+verified_queries:
+  - question: Which 10 countries had the largest GDP in 2024?
+    sql: |
+      SELECT g.geo_name AS country, t.value AS gdp_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.WORLD_BANK_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'WDI_NY.GDP.MKTP.CD' AND t.date = '2024-12-31'
+        AND g.level = 'Country'
+      ORDER BY gdp_usd DESC
+      LIMIT 10
+  - question: How fast did the US, China, Germany and Japan grow over the last five years?
+    sql: |
+      SELECT g.geo_name AS country, YEAR(t.date) AS year, t.value AS real_gdp_growth
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.WORLD_BANK_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'WDI_NY.GDP.MKTP.KD.ZG'
+        AND t.geo_id IN ('country/USA', 'country/CHN', 'country/DEU', 'country/JPN')
+        AND t.date >= '2021-12-31'
+      ORDER BY country, year
+  - question: What are the latest central bank policy rates around the world?
+    sql: |
+      SELECT g.geo_name AS country, t.date, t.value AS policy_rate
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.BANK_FOR_INTERNATIONAL_SETTLEMENTS_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable LIKE 'BIS,WS_CBPOL,1.0,M.%'
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY t.geo_id ORDER BY t.date DESC) = 1
+      ORDER BY policy_rate DESC
+  - question: What was euro-area inflation each month in 2025?
+    sql: |
+      SELECT date, value AS hicp_inflation_pct
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.EUROPEAN_CENTRAL_BANK_TIMESERIES
+      WHERE variable = 'harmonized_index_of_consumer_prices_overall_index_annual_rate_of_change_eurostat_neither_seasonally_nor_working_day_adjusted_index_2005=100'
+        AND geo_id = 'countryGroup/XM' AND date >= '2025-01-01'
+      ORDER BY date
+  - question: Which OECD countries have the highest unemployment right now?
+    sql: |
+      SELECT g.geo_name AS country, t.date, t.value AS unemployment_rate_pct
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OECD_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'UNEMP_UNE_LF_M_PT_LF_SUB_M_Y__T_Y_GE15_0' AND g.level = 'Country'
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY t.geo_id ORDER BY t.date DESC) = 1
+      ORDER BY unemployment_rate_pct DESC
+      LIMIT 10
+  - question: Which countries exported the most goods in 2025?
+    sql: |
+      SELECT g.geo_name AS country, t.value AS merchandise_exports_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.WORLD_TRADE_ORGANIZATION_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.reporting_geo_id
+      WHERE t.variable = '4aa959e28d971c4884c0b3e8584842af'
+        AND t.partner_geo_id = 'countryGroup/WORLD'
+        AND t.date = '2025-12-31' AND g.level = 'Country'
+      ORDER BY merchandise_exports_usd DESC
+      LIMIT 10
+  - question: How have gold and oil prices moved over the last year of IMF data?
+    sql: |
+      SELECT date,
+             MAX(IFF(variable LIKE '%_gold_|%', value, NULL)) AS gold_usd_per_oz,
+             MAX(IFF(variable LIKE '%_apsp_crude_oil%', value, NULL)) AS crude_oil_usd_per_bbl
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_MONETARY_FUND_TIMESERIES
+      WHERE variable IN ('primary_commodity_price_system_primary_commodity_prices_gold_|_usd_|_monthly',
+                         'primary_commodity_price_system_primary_commodity_prices_apsp_crude_oil($/bbl_|_usd_|_monthly')
+        AND date >= '2024-07-01'
+      GROUP BY date
+      ORDER BY date
+  - question: Which countries add the most manufacturing value, by the latest UNIDO edition?
+    sql: |
+      SELECT g.geo_name AS country, t.date, TRY_TO_DOUBLE(t.value) AS manufacturing_value_added_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.UNITED_NATIONS_INDUSTRIAL_DEVELOPMENT_ORGANIZATION_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'value_added_d_total_manufacturing_indstat_2026_isic_revision_3_in_usd'
+        AND t.date = '2023-12-31'
+      ORDER BY manufacturing_value_added_usd DESC
+      LIMIT 10
+  - question: How does youth unemployment compare across the G7 (ILO estimates, 2025)?
+    sql: |
+      SELECT g.geo_name AS country, t.value AS youth_unemployment_rate
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_LABOUR_ORGANIZATION_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable = 'UNE_2EAP_SEX_AGE_RT,A_SEX_T_AGE_YTHADULT_Y15-24_E'
+        AND t.date = '2025-12-31'
+        AND t.geo_id IN ('country/USA', 'country/CAN', 'country/GBR', 'country/DEU',
+                         'country/FRA', 'country/ITA', 'country/JPN')
+      ORDER BY youth_unemployment_rate DESC

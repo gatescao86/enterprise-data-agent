@@ -1,0 +1,555 @@
+domain: economic_indicators
+description: >
+  US macroeconomic and regional series: employment and unemployment (national,
+  state, metro and county), CPI, PCE and producer prices, GDP, interest rates
+  (fed funds, Treasury yields, mortgage rates, SOFR), jobless claims, consumer
+  sentiment, industrial production, Fed financial accounts, the Economic Census
+  (2012, 2017, 2022), WARN layoff notices for six states, and Department of
+  Labor weekly unemployment insurance claims by state (1967 to 2026-09).
+  Mostly 1913 to 2026-09.
+synonyms: [macro, economy, unemployment, jobs, payrolls, inflation, CPI, PCE, GDP, interest rates, fed funds, Treasury yields, mortgage rates, jobless claims, initial claims, continued claims, unemployment insurance, insured unemployment rate, consumer sentiment, layoffs, WARN, economic census, FRED]
+
+# Every source is an attributes catalog (one row per series: variable, name,
+# frequency, unit) plus a long timeseries (geo_id, variable, date, value).
+# Filter the timeseries on variable codes; search the catalog's variable_name
+# with ILIKE to find a code not listed here.
+
+entities:
+  # ---- general indicators: the first place to look ----
+  - name: indicator_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_ECONOMIC_INDICATORS_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Catalog of 167,346 series from 61 releases (release_name) and 9 sources
+      (release_source: Bureau of Labor Statistics 93k, Federal Reserve 46k,
+      Bureau of Economic Analysis 19.5k, US Census Bureau 6.7k, CFPB, University
+      of Michigan, New York Fed, US Department of Labor, Freddie Mac). Releases
+      include CPS, CES, JOLTS, CPI, PPI, PCE, Gross Domestic Product, GDP by
+      Industry, H.15 Selected Interest Rates, EFFR, SOFR, H.8, H.4.1, G.17, G.19,
+      Z.1, Primary Mortgage Market Survey, Unemployment Insurance Weekly Claims,
+      Survey of Consumers, retail sales, housing starts and new home sales.
+      frequency is Annual, Quarterly, Monthly, Weekly, Weekdays or Daily, and
+      seasonally_adjusted is 'Seasonally adjusted' or 'Not seasonally
+      adjusted'. Codes end in the frequency and adjustment (.M_SA, _Q, .D).
+  - name: indicator_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_ECONOMIC_INDICATORS_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      60.3M rows, [geo_id, variable, date] unique, through 2026-09-22. Mostly
+      geo_id 'country/USA'; some series also have states, metros or census
+      regions (consumer sentiment has regional rows), so filter geo_id =
+      'country/USA' for national figures. date is the period end (monthly
+      2026-08-31, quarterly 2026-06-30). 64 rows have impossible dates (year 0000),
+      so always filter variable and a date range. Percent units differ by
+      source: rates from BLS, the Fed and Freddie Mac are fractions
+      (unemployment 0.041 = 4.1%, fed funds 0.0363, 30-year mortgage 0.0695),
+      while BEA percent changes are percent numbers (real GDP growth 2.2 =
+      2.2%, PCE inflation 3.4), even when unit says 'Percent'. Check the
+      magnitude before labelling. October 2025 values are NULL for survey
+      series the 2025 government shutdown cancelled (unemployment rate, CPI);
+      the rows exist, so LAG over 12 rows still lines up.
+  - name: indicator_attributes_vintage
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_ECONOMIC_INDICATORS_ATTRIBUTES_VINTAGE
+    primary_key: variable
+    description: Catalog of the 43 series with release history (PCE price index and weekly jobless claims).
+  - name: indicator_timeseries_vintage
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_ECONOMIC_INDICATORS_TIMESERIES_VINTAGE
+    primary_key: [geo_id, variable, date, release_date]
+    description: >
+      Every published value of those series, by release_date (25,487 rows,
+      releases 2016-02-26 to 2026-11-25). Use it for "first reported" or
+      "as known on a date" questions and for revisions; use
+      indicator_timeseries for the latest revised value.
+
+  # ---- Federal Reserve ----
+  - name: fed_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEDERAL_RESERVE_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Catalog of 44,560 Fed series. measure: US Financial Accounts (Z.1, 41,605
+      series, with sector and category such as 'Total financial assets'),
+      Industrial Production (1,615), Capacity Utilization, Capacity, Commercial
+      Paper, Finance Companies, Consumer Credit, Motor Vehicle Assemblies.
+      Interest rates (H.15) are in indicator_attributes, not here. Codes have
+      no _SA suffix here (G17_IP.B50001.S), unlike the same series in
+      indicator_attributes (G17_IP.B50001.S_SA).
+  - name: fed_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEDERAL_RESERVE_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: 9.5M rows, 1919 to 2026-09-22, national only.
+
+  # ---- Bureau of Labor Statistics ----
+  - name: bls_employment_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.BUREAU_OF_LABOR_STATISTICS_EMPLOYMENT_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Catalog of 91,777 labor series. report: Current Population Survey (CPS,
+      67,587), Current Employment Statistics (CES, 22,049), JOLTS (1,153), State
+      and Metro Area Employment (968, by industry) and Local Area Unemployment
+      (LAUS, 20). seasonally_adjusted is BOOLEAN here. Use it for state, metro
+      and county labor data; national headline series are also in
+      indicator_timeseries.
+  - name: bls_employment_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.BUREAU_OF_LABOR_STATISTICS_EMPLOYMENT_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      41M rows, [geo_id, variable, date] unique, 1939 to 2026-08-31, 7,367
+      places. LAUS covers 52 states, 935 metro areas (CBSA), 3,223 counties,
+      3,114 cities, census regions and divisions. Rates are fractions
+      (Georgia unemployment 0.032 = 3.2%). value_status is FINAL or REVISED.
+  - name: bls_price_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.BUREAU_OF_LABOR_STATISTICS_PRICE_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Catalog of 25,639 price series. report: Producer Price Index by
+      Commodity (9,272) and by Industry (8,942), Consumer Price Index (2,961),
+      CPI-W (2,654), Import and Export Price Indexes (1,593), Average Price
+      (160), Chained CPI-U (57). item_code is the BLS item (SA0 = all items,
+      SA0L1E = all items less food and energy). Variables are long names with
+      underscores; several index bases exist, so prefer the one without an
+      '_Index_Date' suffix (base 1982-84 = 100).
+  - name: bls_price_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.BUREAU_OF_LABOR_STATISTICS_PRICE_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      6.9M rows, 1913 to 2026-08-31, 37 places: 'country/USA' plus the CPI
+      metro areas (e.g. geoId/C35620 New York, geoId/C31080 Los Angeles,
+      geoId/C16980 Chicago). Values are index levels; compute inflation as the
+      change over 12 months.
+
+  # ---- Economic Census ----
+  - name: economic_census_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_ECONOMIC_CENSUS_ATTRIBUTES
+    primary_key: variable
+    description: >
+      Catalog of 1.16M series by NAICS industry (2,525 codes, naics_code and
+      naics_description) and measure (Employment, Wages, Establishments, Sales
+      and revenue, Operating expenses, ...). Codes are measure_NAICS_year,
+      e.g. ESTAB_52_2022 (establishments, Finance and Insurance, 2022),
+      EMP_52_2022 (employees), PAYANN_52_2022 (annual payroll, USD),
+      RCPTOT_52_2022 (sales or revenue, USD). Variants with suffixes such as
+      _00_00 split by operation_type or tax_status and repeat the same total;
+      use the plain code.
+  - name: economic_census_timeseries
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_ECONOMIC_CENSUS_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      1.63B rows for three census years: date (TEXT) is '2012-12-31',
+      '2017-12-31' or '2022-12-31'. The year is also in the variable code, so
+      filtering the variable is enough. Places: country, 51 states, 925 metro
+      areas, 3,019 counties and 8,694 cities. Always filter on variable.
+
+  # ---- WARN layoff notices ----
+  - name: warn_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.WARN_ACT_ATTRIBUTES
+    primary_key: variable
+    description: Six variables, all listed under warn_variable below.
+  - name: warn_notice
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.WARN_ACT_TIMESERIES
+    primary_key: null # no unique key; 700 company/date/variable groups repeat
+    description: >
+      Layoff and closure notices employers file under the WARN Act (114,571
+      rows), one row per notice and variable, so a notice appears as several
+      rows. Six states only: California (geoId/06, from 2001), Illinois (17,
+      1988), New York (36, 2006), Texas (48, 1999), Washington (53, 2004) and
+      Pennsylvania (42, 2023), so it is not a national total. Dates are split
+      into notice_year/month/day and effective_year/month/day (NUMBER);
+      notice_date_raw and effective_date_raw keep the source text. company is
+      free text with the site, e.g. 'Archer Aviation Inc. (210 W. Tasman
+      Drive)'. Count notices with variable = 'number_of_notices' and workers
+      with 'number_of_employees_affected'.
+  # ---- Unemployment insurance claims ----
+  - name: ui_claims_attributes
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_UNEMPLOYMENT_INSURANCE_CLAIMS_ATTRIBUTES
+    primary_key: variable
+    description: 31 weekly claims variables, the main ones listed under ui_claims_variable below.
+  - name: ui_claims
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_UNEMPLOYMENT_INSURANCE_CLAIMS_TIMESERIES
+    primary_key: [geo_id, variable, date]
+    description: >
+      Weekly DOL claims data, 1967-01-07 to 2026-09-19, dated by the week
+      ending Saturday. The seasonally adjusted headline series (IC_SA, CC_SA,
+      IUR_SA, 4-week averages) exist only for country/USA. States (53, incl.
+      DC, PR, VI) have the not-seasonally-adjusted state program series (IC,
+      CW, R, ...). Rates (IUR_SA, R, P, AR) are FRACTIONS (0.011 = 1.1%).
+  - name: geography
+    table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX
+    primary_key: geo_id
+    description: >
+      Place names and levels for geo_ids ('geoId/13' = Georgia,
+      'geoId/C12060' = Atlanta metro). Join it to compare places of one level.
+
+relationships:
+  - from: indicator_timeseries.variable
+    to: indicator_attributes.variable
+    type: many_to_one
+  - from: indicator_timeseries_vintage.variable
+    to: indicator_attributes_vintage.variable
+    type: many_to_one
+  - from: fed_timeseries.variable
+    to: fed_attributes.variable
+    type: many_to_one
+  - from: bls_employment_timeseries.variable
+    to: bls_employment_attributes.variable
+    type: many_to_one
+  - from: bls_price_timeseries.variable
+    to: bls_price_attributes.variable
+    type: many_to_one
+  - from: economic_census_timeseries.variable
+    to: economic_census_attributes.variable
+    type: many_to_one
+  - from: warn_notice.variable
+    to: warn_attributes.variable
+    type: many_to_one
+  - from: bls_employment_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: economic_census_timeseries.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: warn_notice.geo_id
+    to: geography.geo_id
+    type: many_to_one
+  - from: ui_claims.variable
+    to: ui_claims_attributes.variable
+    type: many_to_one
+  - from: ui_claims.geo_id
+    to: geography.geo_id
+    type: many_to_one
+
+dimensions:
+  - name: indicator
+    entity: indicator_timeseries
+    column: variable
+    description: >
+      Headline national series (geo_id 'country/USA'). Search
+      indicator_attributes for anything else.
+    values:
+      LNS14000000.M_SA: Unemployment rate, monthly, SA (fraction).
+      LNS11300000.M_SA: Labor force participation rate, monthly, SA (fraction).
+      CES0000000001.M_SA: Nonfarm payroll employment, monthly, SA (count of people, e.g. 159,068,000).
+      JOLTSJO0000000LVL.M_SA: Job openings, total nonfarm, monthly, SA (count).
+      JOLTSJO0000000PCT.M_SA: Job openings rate, monthly, SA (fraction).
+      IC_SA: Initial jobless claims, weekly, SA (count).
+      IC_SA4WK: Initial jobless claims, 4-week moving average (count).
+      CUSRSA0SA01982-84.M: CPI-U all items, monthly, SA (index 1982-84 = 100).
+      CUSRSA0L1EL1E1982-84.M: Core CPI-U, all items less food and energy, monthly, SA (index).
+      BEA_NIPA_PCE_RELEASE_YOY_DPCERG_M_SA: PCE price index, change from a year ago (percent number, 3.4 = 3.4%).
+      BEA_NIPA_PCE_RELEASE_YOY_DPCCRG_M_SA: Core PCE price index (excluding food and energy), change from a year ago (percent number).
+      BEA_NIPA_1.1.1_A191RL_Q: Real GDP growth, quarter over quarter at an annual rate (percent number, 2.2 = 2.2%).
+      G17_IP.B50001.S_SA: Industrial production, total index, monthly, SA (2022 = 100).
+      H15_RIFSPFF_N.M: Effective federal funds rate, monthly average (fraction). .D daily, .B business days.
+      EFFR_PCT: Effective federal funds rate, daily, NY Fed (fraction).
+      H15_RIFLGFCY10_N.M: 10-year Treasury constant-maturity yield, monthly (fraction). Swap CY10 for CM03, CY02, CY05, CY30 etc.
+      FRM_30_YR: Freddie Mac 30-year fixed mortgage rate, weekly (fraction).
+      FRM_15_YR: Freddie Mac 15-year fixed mortgage rate, weekly (fraction).
+      the_index_of_consumer_sentiment: University of Michigan consumer sentiment index, monthly (index; filter geo_id = 'country/USA').
+      H8B1058NSMD_NSA: H.8 deposits, small domestically chartered commercial banks, weekly level, NSA (USD). See h8_series.
+  - name: h8_series
+    entity: indicator_timeseries
+    column: variable
+    description: >
+      Federal Reserve H.8 (assets and liabilities of commercial banks), codes
+      H8B<item>N<group><suffix>, geo_id 'country/USA'. Groups: LG = the 25
+      largest domestically chartered banks, SM = all other domestically
+      chartered, DM = all domestic, CB = all commercial banks, FR = foreign-
+      related. Suffixes: D_NSA / A_SA = weekly level (Wednesdays, USD, not / 
+      seasonally adjusted), DM_NSA / AM_SA = monthly level, CMG_SA / CQG_SA /
+      CAG_SA = monthly / quarterly / annual growth. Growth is an annualized
+      FRACTION (0.046 = 4.6%; monthly = simple change x 12) and
+      break-adjusted; levels jump when banks move between groups (annual
+      re-ranking, charter changes), so compute growth from levels only with
+      that caveat, and compound 12 monthly rates as prod(1 + g/12) - 1 for a
+      year. Only the latest (revised) values. Weekly through 2026-09-23.
+    values:
+      '1151': Total assets.
+      '1058': Deposits.
+      '1020': Loans and leases in bank credit.
+      '1023': Commercial and industrial loans.
+      '3219': Commercial real estate loans.
+      '1221': Residential real estate loans.
+      '1029': Consumer loans.
+      '1003': Treasury and agency securities.
+      '1048': Cash assets.
+      '3094': Borrowings.
+  - name: indicator_date
+    entity: indicator_timeseries
+    column: date
+    type: date
+    description: Period end date. Monthly series use the last day of the month.
+  - name: release_name
+    entity: indicator_attributes
+    column: release_name
+    description: Publication the series comes from, e.g. 'Consumer Price Index', 'H.15 Selected Interest Rates', 'Job Openings and Labor Turnover Survey (JOLTS)'.
+  - name: release_date
+    entity: indicator_timeseries_vintage
+    column: release_date
+    type: date
+    description: Date a value was published.
+  - name: fed_measure
+    entity: fed_attributes
+    column: measure
+    description: Fed program, e.g. 'US Financial Accounts', 'Industrial Production', 'Consumer Credit'.
+  - name: labor_variable
+    entity: bls_employment_timeseries
+    column: variable
+    description: >
+      Local Area Unemployment codes (states, metros, counties, cities).
+      The same names exist with Not_seasonally_adjusted and Annual.
+    values:
+      Local_Area_Unemployment:_Unemployment_Rate,_Seasonally_adjusted,_Monthly: Unemployment rate (fraction). Counties and cities have only the Not_seasonally_adjusted version.
+      Local_Area_Unemployment:_Unemployment_Rate,_Not_seasonally_adjusted,_Monthly: Unemployment rate, not seasonally adjusted (fraction). Covers counties and cities.
+      Local_Area_Unemployment:_Labor_Force,_Seasonally_adjusted,_Monthly: Labor force (count).
+      Local_Area_Unemployment:_Employment,_Seasonally_adjusted,_Monthly: Employed people (count).
+      Local_Area_Unemployment:_Unemployment,_Seasonally_adjusted,_Monthly: Unemployed people (count).
+      Local_Area_Unemployment:_Labor_Force_Participation_Rate,_Seasonally_adjusted,_Monthly: Participation rate (fraction).
+  - name: bls_report
+    entity: bls_employment_attributes
+    column: report
+    description: Survey a labor series comes from (Current Population Survey, Current Employment Statistics, JOLTS, State and Metro Area Employment, Local Area Unemployment).
+  - name: price_variable
+    entity: bls_price_timeseries
+    column: variable
+    description: CPI-U codes; search bls_price_attributes for items, PPI and import prices.
+    values:
+      CPI:_All_items,_Seasonally_adjusted,_Monthly: CPI-U all items, SA (1982-84 = 100). National only.
+      CPI:_All_items,_Not_seasonally_adjusted,_Monthly: CPI-U all items, NSA. National and metro areas; use it for 12-month inflation.
+      CPI:_All_items_less_food_and_energy,_Seasonally_adjusted,_Monthly: Core CPI-U, SA.
+  - name: census_naics
+    entity: economic_census_attributes
+    column: naics_code
+    description: NAICS industry code, 2 to 6 digits, e.g. '52' Finance and Insurance, '522110' Commercial Banking.
+  - name: census_year
+    entity: economic_census_timeseries
+    column: date
+    description: Census year as TEXT, '2012-12-31', '2017-12-31' or '2022-12-31'.
+  - name: warn_variable
+    entity: warn_notice
+    column: variable
+    values:
+      number_of_notices: One per notice (count notices with SUM(value)).
+      number_of_notices_layoff: 1 if the notice is a layoff.
+      number_of_notices_closure: 1 if the notice is a closure.
+      number_of_employees_affected: Workers affected by the notice.
+      number_of_employees_affected_layoff: Workers affected, layoffs only.
+      number_of_employees_affected_closure: Workers affected, closures only.
+  - name: warn_state
+    entity: warn_notice
+    column: geo_id
+    description: State geo_id; only geoId/06, 17, 36, 42, 48 and 53 occur.
+  - name: warn_notice_year
+    entity: warn_notice
+    column: notice_year
+    description: Year the notice was filed (NUMBER, 1988 to 2026). notice_month and notice_day give the rest of the date.
+  - name: warn_company
+    entity: warn_notice
+    column: company
+    description: Employer name as filed, often with the site address. Match with ILIKE.
+  - name: ui_claims_variable
+    entity: ui_claims
+    column: variable
+    values:
+      IC_SA: Initial claims, seasonally adjusted (national only); the weekly jobless claims headline.
+      IC_SA4WK: Initial claims, 4-week moving average (national).
+      CC_SA: Continued weeks claimed (insured unemployment), seasonally adjusted (national).
+      IUR_SA: Insured unemployment rate, seasonally adjusted, fraction (national).
+      IC_NSA: Initial claims, not seasonally adjusted (national).
+      IC: State UI initial claims, not seasonally adjusted (states).
+      CW: State UI adjusted continued weeks claimed (states).
+      R: Insured unemployment rate for the current 13 weeks, fraction (states).
+      EBT: Continued weeks claimed under extended benefits (states).
+      CE: Covered employment (states and nation).
+  - name: ui_claims_week
+    entity: ui_claims
+    column: date
+    type: date
+    description: Week-ending Saturday.
+
+metrics:
+  - name: indicator_value
+    entity: indicator_timeseries
+    expression: value
+    additivity: Not additive across dates or series. Read the unit and the fraction-or-percent note.
+    description: Value of one series at one date.
+  - name: unemployment_rate
+    entity: indicator_timeseries
+    expression: value
+    filters: ["variable = 'LNS14000000.M_SA'", "geo_id = 'country/USA'"]
+    unit: fraction
+    additivity: Not additive.
+    description: National unemployment rate (0.041 = 4.1%).
+  - name: nonfarm_payrolls
+    entity: indicator_timeseries
+    expression: value
+    filters: ["variable = 'CES0000000001.M_SA'", "geo_id = 'country/USA'"]
+    unit: people
+    additivity: A stock; never sum across months. Monthly job gains are the change from the prior month.
+    description: Total nonfarm payroll employment.
+  - name: local_unemployment_rate
+    entity: bls_employment_timeseries
+    expression: value
+    filters: ["variable = 'Local_Area_Unemployment:_Unemployment_Rate,_Not_seasonally_adjusted,_Monthly'"]
+    unit: fraction
+    additivity: Not additive across places; recompute from unemployed / labor force.
+    description: Unemployment rate of a state, metro, county or city.
+  - name: cpi_inflation_yoy
+    entity: bls_price_timeseries
+    expression: value / LAG(value, 12) OVER (PARTITION BY geo_id ORDER BY date) - 1
+    filters: ["variable = 'CPI:_All_items,_Not_seasonally_adjusted,_Monthly'"]
+    unit: fraction
+    additivity: Not additive.
+    description: CPI-U inflation over 12 months.
+  - name: warn_employees_affected
+    entity: warn_notice
+    expression: SUM(value)
+    filters: ["variable = 'number_of_employees_affected'"]
+    unit: workers
+    additivity: Sums across notices, companies, months and the six states.
+    description: Workers affected by WARN notices.
+  - name: warn_notice_count
+    entity: warn_notice
+    expression: SUM(value)
+    filters: ["variable = 'number_of_notices'"]
+    unit: notices
+    additivity: Sums across companies, months and the six states.
+    description: Number of WARN notices.
+  - name: census_establishments
+    entity: economic_census_timeseries
+    expression: SUM(value)
+    filters: ["variable = 'ESTAB_52_2022'"]
+    unit: establishments
+    additivity: Sums across places of one level, never across levels or industries at different NAICS depths.
+    description: Finance and Insurance establishments in 2022. Swap the NAICS code and year in the variable for other industries and years.
+
+verified_queries:
+  - question: How have weekly initial and continued jobless claims moved over the last 8 weeks?
+    sql: |
+      SELECT date AS week_ending,
+             MAX(IFF(variable = 'IC_SA', value, NULL)) AS initial_claims_sa,
+             MAX(IFF(variable = 'IC_SA4WK', value, NULL)) AS initial_claims_4wk_avg,
+             MAX(IFF(variable = 'CC_SA', value, NULL)) AS continued_claims_sa,
+             MAX(IFF(variable = 'IUR_SA', value, NULL)) AS insured_unemployment_rate
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_UNEMPLOYMENT_INSURANCE_CLAIMS_TIMESERIES
+      WHERE geo_id = 'country/USA' AND variable IN ('IC_SA', 'IC_SA4WK', 'CC_SA', 'IUR_SA')
+      GROUP BY date
+      ORDER BY date DESC
+      LIMIT 8
+  - question: Which states had the most initial unemployment claims in the latest week, and their insured unemployment rates?
+    sql: |
+      SELECT g.geo_name AS state,
+             MAX(IFF(t.variable = 'IC', t.value, NULL)) AS initial_claims_nsa,
+             MAX(IFF(t.variable = 'R', t.value, NULL)) AS insured_unemployment_rate
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_UNEMPLOYMENT_INSURANCE_CLAIMS_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = t.geo_id
+      WHERE t.variable IN ('IC', 'R') AND t.geo_id LIKE 'geoId/%'
+        AND t.date = (SELECT MAX(date) FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_UNEMPLOYMENT_INSURANCE_CLAIMS_TIMESERIES WHERE variable = 'IC')
+      GROUP BY g.geo_name
+      ORDER BY initial_claims_nsa DESC
+      LIMIT 10
+  - question: What were the unemployment rate and nonfarm payrolls over the last 12 months, with monthly job gains?
+    sql: |
+      SELECT date,
+             MAX(IFF(variable = 'LNS14000000.M_SA', value, NULL)) AS unemployment_rate,
+             MAX(IFF(variable = 'CES0000000001.M_SA', value, NULL)) AS payrolls,
+             payrolls - LAG(payrolls) OVER (ORDER BY date) AS job_gain
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_ECONOMIC_INDICATORS_TIMESERIES
+      WHERE geo_id = 'country/USA'
+        AND variable IN ('LNS14000000.M_SA', 'CES0000000001.M_SA')
+        AND date >= DATEADD(month, -13, '2026-08-31')
+      GROUP BY date
+      ORDER BY date
+  - question: What has CPI inflation over 12 months been in 2026?
+    sql: |
+      SELECT date, value AS cpi_index,
+             value / LAG(value, 12) OVER (ORDER BY date) - 1 AS inflation_yoy
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.BUREAU_OF_LABOR_STATISTICS_PRICE_TIMESERIES
+      WHERE variable = 'CPI:_All_items,_Not_seasonally_adjusted,_Monthly'
+        AND geo_id = 'country/USA'
+        AND date >= '2025-01-01'
+      QUALIFY date >= '2026-01-01'
+      ORDER BY date
+  - question: How have the fed funds rate, the 10-year Treasury yield and the 30-year mortgage rate moved each month since 2025?
+    sql: |
+      SELECT DATE_TRUNC('month', date) AS month,
+             AVG(IFF(variable = 'H15_RIFSPFF_N.M', value, NULL)) AS fed_funds,
+             AVG(IFF(variable = 'H15_RIFLGFCY10_N.M', value, NULL)) AS treasury_10y,
+             AVG(IFF(variable = 'FRM_30_YR', value, NULL)) AS mortgage_30y
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_ECONOMIC_INDICATORS_TIMESERIES
+      WHERE geo_id = 'country/USA'
+        AND variable IN ('H15_RIFSPFF_N.M', 'H15_RIFLGFCY10_N.M', 'FRM_30_YR')
+        AND date >= '2025-01-01'
+      GROUP BY month
+      ORDER BY month
+  - question: What was real GDP growth in each of the last 6 quarters?
+    sql: |
+      SELECT date AS quarter_end, value AS real_gdp_growth_pct_annual_rate
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_ECONOMIC_INDICATORS_TIMESERIES
+      WHERE variable = 'BEA_NIPA_1.1.1_A191RL_Q' AND geo_id = 'country/USA'
+      ORDER BY date DESC
+      LIMIT 6
+  - question: Which states had the highest unemployment rate in the latest month?
+    sql: |
+      SELECT g.geo_name AS state, t.date, t.value AS unemployment_rate
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.BUREAU_OF_LABOR_STATISTICS_EMPLOYMENT_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g
+        ON g.geo_id = t.geo_id AND g.level = 'State'
+      WHERE t.variable = 'Local_Area_Unemployment:_Unemployment_Rate,_Seasonally_adjusted,_Monthly'
+        AND t.date = '2026-08-31'
+      ORDER BY t.value DESC
+      LIMIT 10
+  - question: What is the unemployment rate in the counties of the Atlanta metro area?
+    sql: |
+      SELECT r.related_geo_name AS county, t.value AS unemployment_rate
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_RELATIONSHIPS r
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.BUREAU_OF_LABOR_STATISTICS_EMPLOYMENT_TIMESERIES t
+        ON t.geo_id = r.related_geo_id
+      WHERE r.geo_id = 'geoId/C12060' AND r.related_level = 'County'
+        AND t.variable = 'Local_Area_Unemployment:_Unemployment_Rate,_Not_seasonally_adjusted,_Monthly'
+        AND t.date = '2026-08-31'
+      ORDER BY t.value DESC
+  - question: How many WARN notices and affected workers were there per state each year since 2023?
+    sql: |
+      SELECT g.geo_name AS state, w.notice_year,
+             SUM(IFF(w.variable = 'number_of_notices', w.value, 0)) AS notices,
+             SUM(IFF(w.variable = 'number_of_employees_affected', w.value, 0)) AS workers_affected
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.WARN_ACT_TIMESERIES w
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g ON g.geo_id = w.geo_id
+      WHERE w.notice_year >= 2023
+      GROUP BY state, w.notice_year
+      ORDER BY state, w.notice_year
+  - question: How many finance and insurance establishments, employees and payroll did each state have in the 2022 Economic Census?
+    sql: |
+      SELECT g.geo_name AS state,
+             MAX(IFF(t.variable = 'ESTAB_52_2022', t.value, NULL)) AS establishments,
+             MAX(IFF(t.variable = 'EMP_52_2022', t.value, NULL)) AS employees,
+             MAX(IFF(t.variable = 'PAYANN_52_2022', t.value, NULL)) AS annual_payroll_usd
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_ECONOMIC_CENSUS_TIMESERIES t
+      JOIN SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX g
+        ON g.geo_id = t.geo_id AND g.level = 'State'
+      WHERE t.variable IN ('ESTAB_52_2022', 'EMP_52_2022', 'PAYANN_52_2022')
+      GROUP BY state
+      ORDER BY establishments DESC
+      LIMIT 10
+  - question: How was core PCE inflation for June 2026 first reported, and how was it revised?
+    sql: |
+      SELECT release_date, value AS core_pce_yoy_pct
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_ECONOMIC_INDICATORS_TIMESERIES_VINTAGE
+      WHERE variable = 'BEA_NIPA_PCE_RELEASE_YOY_DPCCRG_M_SA'
+        AND geo_id = 'country/USA' AND date = '2026-06-30'
+      ORDER BY release_date
+  - question: How have small-bank deposits (H.8) grown over the last 12 months, break-adjusted, and what is the latest weekly level?
+    sql: |
+      SELECT (EXP(SUM(LN(1 + value / 12))) - 1) AS deposits_growth_12m,
+             MIN(date) AS first_month, MAX(date) AS last_month,
+             (SELECT value FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_ECONOMIC_INDICATORS_TIMESERIES
+              WHERE geo_id = 'country/USA' AND variable = 'H8B1058NSMD_NSA'
+              ORDER BY date DESC LIMIT 1) AS latest_weekly_level_usd
+      FROM (SELECT date, value FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_ECONOMIC_INDICATORS_TIMESERIES
+            WHERE geo_id = 'country/USA' AND variable = 'H8B1058NSMCMG_SA'
+            ORDER BY date DESC LIMIT 12)
+  - question: How has industrial production changed over the last 12 months?
+    sql: |
+      SELECT date, value AS industrial_production_index
+      FROM SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEDERAL_RESERVE_TIMESERIES
+      WHERE variable = 'G17_IP.B50001.S' AND date >= '2025-08-31'
+      ORDER BY date

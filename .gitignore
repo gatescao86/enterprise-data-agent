@@ -1,0 +1,17 @@
+# Secrets
+.env
+*.p8
+*.pem
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# Runtime output
+workspace/
+traces/
+*.sqlite

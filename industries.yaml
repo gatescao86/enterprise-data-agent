@@ -1,0 +1,46 @@
+# Industries (see src/data_agent/industries.py).
+#
+# suggestions: example questions for the industry's workspace (optional; shown
+# when the industry has no workflows yet).
+#
+# An industry's prebuilt workflows are skills, one folder each:
+#   skills/<industry id>/<skill name>/SKILL.md
+# A SKILL.md starts with YAML frontmatter, then the playbook (the steps):
+#   name          the folder's name (the agent asks for a skill by it)
+#   description   one line: what it does (on its card, and in the agent's skill list)
+#   title, order  its card's title, and its place among the industry's cards
+#   data          the data it uses, shown as chips (optional)
+#   inputs        what its form asks for
+#   project_name  the project that starting it creates
+#   prompt        the first question, asked in a new chat
+# In project_name, prompt and the playbook, {input} is replaced by what the user
+# typed; a blank optional input becomes "(not given)". Write a literal brace as
+# {{ or }}. Restart the server after editing: these files are read at startup.
+
+- id: asset-wealth-management
+  name: Asset & Wealth Management
+  icon: briefcase
+  description: Client prospecting, wealth flows and portfolio risk for asset and wealth managers.
+  # Example questions shown on the workspace page when there are no workflows yet.
+  suggestions:
+    - Which institutional managers hold the most Apple stock in their latest 13F?
+    - Compare the revenue and net income of the five largest US banks over five years
+    - Which companies had the most insider selling (Form 4) in the past year?
+
+- id: banking
+  name: Banking
+  icon: bank
+  description: Deposit markets, branch networks, peers and lending, from FDIC and HMDA data.
+  suggestions:
+    - Top 10 banks by deposits in 2026
+    - Chart total branch deposits since 2010
+    - Which states have the most bank branches?
+
+- id: healthcare-life-sciences
+  name: Healthcare & Life Sciences
+  icon: health
+  description: Clinical trial landscapes and the research literature, for life sciences, providers and payers.
+  suggestions:
+    - How many interventional trials for GLP-1 drugs started each year since 2015?
+    - Which sponsors run the most active oncology trials?
+    - Summarize recent research on gut microbiome and depression

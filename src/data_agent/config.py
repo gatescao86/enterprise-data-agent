@@ -1,16 +1,10 @@
-"""Central place to read configuration from the environment.
-
-Everything else in the app imports settings from here instead of calling
-os.environ directly, so there is exactly one place to look when a setting
-is missing or wrong.
-"""
+"""Settings read from the environment (and .env)."""
 
 import os
 
 from dotenv import load_dotenv
 
-# Reads key=value pairs from a .env file (if present) into os.environ.
-# Real environment variables win over .env, which is what you want in production.
+# Existing environment variables take precedence over .env.
 load_dotenv()
 
 

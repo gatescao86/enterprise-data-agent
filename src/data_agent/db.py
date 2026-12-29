@@ -1,8 +1,6 @@
-"""The SQLite database: one file, shared by conversations and projects.
+"""The SQLite database (workspace/conversations.sqlite).
 
-The file sits in workspace/ (ignored by git), next to the conversation folders.
-Every call opens its own connection: sqlite3 connections must not be shared
-between threads, and opening one is cheap.
+Each call opens its own connection: sqlite3 connections are not thread-safe.
 """
 
 import sqlite3
@@ -16,7 +14,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     history    TEXT NOT NULL,       -- JSON: what Claude sees
     turns      TEXT NOT NULL,       -- JSON: what the page shows
     project_id TEXT,                -- NULL for a chat outside any project
-    industry   TEXT                 -- an id from industries.yaml, or NULL
+    industry   TEXT,                -- an id from industries.yaml, or NULL
+    title      TEXT                 -- set by a rename; NULL: from the first question
 );
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -75,7 +74,7 @@ CREATE TABLE IF NOT EXISTS schedules (
 """
 
 
-# A function, not a constant path, so tests that move workspace.ROOT move it too.
+# Resolved per call: tests patch workspace.ROOT.
 def connect() -> sqlite3.Connection:
     workspace.ROOT.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(workspace.ROOT / "conversations.sqlite")
@@ -87,14 +86,15 @@ def connect() -> sqlite3.Connection:
 def migrate(db: sqlite3.Connection) -> None:
     """Bring a database made by an older version up to date.
 
-    CREATE TABLE IF NOT EXISTS skips a table that already exists, so a column
-    added later must be added here for databases that have the old table.
+    Columns added after a table's creation must be added here.
     """
     columns = [row[1] for row in db.execute("PRAGMA table_info(conversations)")]
     if "project_id" not in columns:
         db.execute("ALTER TABLE conversations ADD COLUMN project_id TEXT")
     if "industry" not in columns:
         db.execute("ALTER TABLE conversations ADD COLUMN industry TEXT")
+    if "title" not in columns:
+        db.execute("ALTER TABLE conversations ADD COLUMN title TEXT")
     columns = [row[1] for row in db.execute("PRAGMA table_info(projects)")]
     if "industry" not in columns:
         db.execute("ALTER TABLE projects ADD COLUMN industry TEXT")

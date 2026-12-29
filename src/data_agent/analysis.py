@@ -1,17 +1,14 @@
-"""Run Python code that Claude writes inside a locked-down Docker container.
+"""Run model-written (untrusted) Python in a locked-down Docker container.
 
-Model-written code is untrusted, so it runs in a container that has:
-  - no network        (--network none: no Snowflake, no internet)
-  - no secrets        (no environment variables from us, no home folder)
-  - one folder only   (the conversation's workspace, mounted at /workspace;
-                       plus read-only map shapes at /geo and skills at /skills)
-  - hard limits       (time, memory, CPU, number of processes)
+The container has:
+  - no network        (--network none)
+  - no secrets        (no host environment variables, no home folder)
+  - one writable folder: the conversation's workspace at /workspace
+    (uploads, project files, /geo and /skills are read-only)
+  - limits on time, memory, CPU and process count
 
-Each call starts a fresh container and removes it afterwards (--rm). State
-carries over between calls only through files in the workspace.
-
-The image is built once from sandbox/Dockerfile:
-    docker build -t data-agent-sandbox sandbox/
+Each call uses a fresh container (--rm); state persists only as workspace files.
+Image: docker build -t data-agent-sandbox sandbox/
 """
 
 import os
@@ -23,63 +20,60 @@ from pathlib import Path
 from data_agent import workspace
 
 IMAGE = "data-agent-sandbox"
-# Map shapes for charts (built by scripts/build_geo.py), shown read-only at /geo.
+# Map shapes (scripts/build_geo.py), mounted read-only at /geo.
 GEO_DIR = Path(__file__).resolve().parents[2] / "web" / "public" / "geo"
-# Skills' files (e.g. an Excel template), shown read-only at /skills. No secrets there.
+# Mounted read-only at /skills; must contain no secrets.
 SKILLS_DIR = Path(__file__).resolve().parents[2] / "skills"
 TIMEOUT_SECONDS = 60
 MEMORY = "1g"
 CPUS = "1"
 MAX_PROCESSES = 128
-WORKSPACE_MAX_BYTES = 500_000_000  # a bind mount has no size limit, so we check
+WORKSPACE_MAX_BYTES = 500_000_000  # checked after each run: bind mounts have no size limit
 OUTPUT_MAX_CHARS = 4000  # printed output sent back to Claude
 
 
 def docker_command(name: str, work: Path, project_files: Path | None = None) -> list[str]:
-    """The `docker run` arguments. A plain function, so tests can inspect it.
+    """The `docker run` arguments.
 
-    `project_files`: in a project chat, the project's files/ folder. It is
-    mounted read-only at /workspace/project: code can read the project's
-    documents and saved artifacts, but never change them. (Saving into a
-    project goes through the save_to_project tool, on the host.)
+    `project_files`: a project chat's files/ folder, mounted read-only at
+    /workspace/project (writes go through the save_to_project tool).
     """
     project_mount = ["-v", f"{project_files}:/workspace/project:ro"] if project_files else []
     return [
         "docker", "run",
         "--rm",                     # delete the container when it exits
         "-i",                       # keep stdin open: the code arrives on stdin
-        "--name", name,             # so we can `docker kill` it on timeout
-        "--pull", "never",          # only use our local image
-        "--network", "none",        # no network at all
-        "-v", f"{work}:/workspace:rw",  # the ONLY folder it can see
-        # ...with the user's uploads read-only, so code can't change or replace them.
+        "--name", name,             # for `docker kill` on timeout
+        "--pull", "never",
+        "--network", "none",
+        "-v", f"{work}:/workspace:rw",  # the only writable mount
+        # uploads are read-only
         "-v", f"{work / 'uploads'}:/workspace/uploads:ro",
         *project_mount,
         "-v", f"{GEO_DIR}:/geo:ro",  # map shapes for chartkit.save_chart
         "-v", f"{SKILLS_DIR}:/skills:ro",  # skills' templates (ownershipkit.TEMPLATE)
         "-w", "/workspace",
-        "--read-only",              # the container's own files can't be changed...
-        "--tmpfs", "/tmp:size=64m",  # ...except a small scratch /tmp
-        "--user", f"{os.getuid()}:{os.getgid()}",  # not root; you own the files it writes
-        "--cap-drop", "ALL",        # no special Linux privileges
+        "--read-only",
+        "--tmpfs", "/tmp:size=64m",
+        "--user", f"{os.getuid()}:{os.getgid()}",  # host user: owns the files it writes
+        "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
-        "--memory", MEMORY, "--memory-swap", MEMORY,  # RAM cap, no swap beyond it
+        "--memory", MEMORY, "--memory-swap", MEMORY,
         "--cpus", CPUS,
         "--pids-limit", str(MAX_PROCESSES),  # stops fork bombs
         "-e", "HOME=/tmp",
-        "-e", "MPLBACKEND=Agg",     # matplotlib draws to files, never a window
+        "-e", "MPLBACKEND=Agg",
         "-e", "MPLCONFIGDIR=/tmp",
         IMAGE, "python", "-",
     ]  # fmt: skip
 
 
 def run_python(code: str, work: Path, project_files: Path | None = None) -> str:
-    """Run `code` in the sandbox with the workspace folder `work` mounted
-    (and a project's files read-only at project/, if given).
+    """Run `code` in the sandbox with workspace `work` mounted (and a project's
+    files read-only at project/, if given).
 
-    Returns its printed output and the new artifacts (as relative paths).
-
-    Raises RuntimeError on failure, so the agent loop sends the error to Claude.
+    Returns (printed output, new artifact paths relative to `work`).
+    Raises RuntimeError on failure.
     """
     if shutil.which("docker") is None:
         raise RuntimeError("Docker is not installed. Install and start OrbStack.")
@@ -96,8 +90,7 @@ def run_python(code: str, work: Path, project_files: Path | None = None) -> str:
             timeout=TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
-        # The timeout only stopped the docker CLI. The container may still be
-        # running, so kill it by name.
+        # The timeout stops only the docker CLI; the container may still be running.
         subprocess.run(["docker", "kill", name], capture_output=True)
         message = f"Code ran longer than {TIMEOUT_SECONDS} seconds and was stopped."
         raise RuntimeError(message) from None
@@ -112,20 +105,20 @@ def run_python(code: str, work: Path, project_files: Path | None = None) -> str:
         )
 
     output = proc.stdout[-OUTPUT_MAX_CHARS:] or "(the code printed nothing)"
-    changed = workspace.changed_outputs(work, outputs_before)  # e.g. ["outputs/chart.png"]
+    changed = workspace.changed_outputs(work, outputs_before)
     if changed:
         output += "\n\nArtifacts saved:\n" + "\n".join(f"- {p}" for p in changed)
     return output
 
 
 def explain_failure(proc: subprocess.CompletedProcess) -> str:
-    """Turn a failed `docker run` into a message Claude (and you) can act on."""
+    """An actionable error message for a failed `docker run`."""
     stderr = proc.stderr
     if "Cannot connect to the Docker daemon" in stderr:
         return "Docker is not running. Start OrbStack and try again."
     if "No such image" in stderr or "pull access denied" in stderr:
         return f"The sandbox image is missing. Build it: docker build -t {IMAGE} sandbox/"
-    if proc.returncode == 137:  # killed by the kernel, almost always out of memory
+    if proc.returncode == 137:  # SIGKILL: usually the memory limit
         return (
             f"The code ran out of memory (limit {MEMORY}). Use less data or process it in chunks."
         )

@@ -1,6 +1,6 @@
-"""Spreadsheets the user opens in the side pane: CSV and Excel (.xlsx) files.
+"""Side-pane spreadsheets: CSV and Excel (.xlsx) files.
 
-Edits travel as a list of operations, never as a whole new file:
+Edits are lists of operations:
 
   {"op": "set", "sheet": "Q1", "cell": "B3", "value": "150"}
   {"op": "insert_rows", "sheet": "Q1", "row": 5, "count": 2}   # before row 5
@@ -8,13 +8,12 @@ Edits travel as a list of operations, never as a whole new file:
   {"op": "insert_cols", "sheet": "Q1", "col": "C", "count": 1}  # before column C
   {"op": "delete_cols", "sheet": "Q1", "col": "C", "count": 1}
 
-Rows and cells are numbered like a spreadsheet (row 1, column A). "sheet" is
-optional: the first sheet (a CSV file has one, named after the file).
+Rows and columns are 1-based (row 1, column A). "sheet" defaults to the first
+sheet (a CSV's single sheet is named after the file).
 
-Applying operations to the file changes only what they touch: in an Excel
-file, formulas, formatting and the other sheets stay as they were. The page
-saves the user's edits this way, and the agent's edit_sheet tool proposes
-operations that the user reviews (see documents.py for the proposals table).
+Operations change only the cells they touch; Excel formulas, formatting and
+other sheets are preserved. The agent's edit_sheet calls become proposals
+(documents.py).
 """
 
 import csv
@@ -39,8 +38,8 @@ from data_agent.conversations import Conversation
 TYPES = {".csv", ".xlsx"}
 MAX_ROWS = 20_000
 MAX_COLS = 500
-MAX_CELLS = 400_000  # what the page receives: about 10 MB of JSON at most
-MAX_OPS = 2_000  # in one save or one proposal
+MAX_CELLS = 400_000  # bounds the JSON sent to the page (~10 MB)
+MAX_OPS = 2_000  # per save or proposal
 
 
 def is_sheet(name: str) -> bool:
@@ -58,8 +57,7 @@ def in_chat(conversation: Conversation, path: str) -> Path | None:
     """A chat's spreadsheet by the path the agent uses: uploads/x.csv,
     outputs/x.xlsx, or project/x.csv in a project chat.
 
-    Uploads are the user's own files: the sandbox can't write to them, but
-    the user (and changes they accept) can."""
+    Uploads are read-only in the sandbox but editable by the user."""
     top, _, rest = path.partition("/")
     if top in ("uploads", "outputs"):
         return locate(conversation.workspace / top, rest)
@@ -126,7 +124,7 @@ def text(value) -> str:
 
 
 def read_csv(file: Path) -> tuple[list[list[str]], dict]:
-    """The rows, and how the file is written (so saving keeps its style)."""
+    """The rows, and the CSV dialect to write it back with."""
     raw = file.read_bytes()
     encoding = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
     content = raw.decode(encoding, errors="replace")
@@ -147,15 +145,15 @@ def write_csv(file: Path, rows: list[list[str]], style: dict) -> None:
 
 
 def replace(file: Path, data: bytes) -> None:
-    """Temporary file, then rename: never half-written, never through a symlink."""
+    """Atomic replace; does not follow a symlink at the target."""
     temporary = file.parent / f".{uuid.uuid4().hex}.part"
     temporary.write_bytes(data)
     os.replace(temporary, file)
 
 
 def unsafe_to_edit(file: Path) -> str | None:
-    """Why an Excel file must not be edited here, if it mustn't: openpyxl
-    drops charts, pictures and macros when it saves a workbook."""
+    """The reason an Excel file is read-only here, or None. openpyxl drops
+    charts, pictures and macros on save."""
     try:
         with zipfile.ZipFile(file) as archive:
             names = archive.namelist()
@@ -169,14 +167,14 @@ def unsafe_to_edit(file: Path) -> str | None:
 
 
 def load_workbook(file: Path, data_only: bool = False):
-    import openpyxl  # only needed for Excel files
+    import openpyxl
 
     return openpyxl.load_workbook(file, data_only=data_only)
 
 
 def read(file: Path) -> dict:
     """Everything the page shows: each sheet's cells as text, the formulas
-    (an Excel cell shows its last computed value and edits as its formula),
+    (an Excel cell displays its cached value and edits as its formula),
     the version, and whether the file can be edited here."""
     file_version = version(file)
     if file.suffix.lower() == ".csv":
@@ -232,7 +230,7 @@ def typed(value: str):
         return None
     if value.startswith("="):
         return value
-    # Leading zeros mean an identifier (a ZIP code, an account number): keep it text.
+    # Leading zeros (ZIP codes, account numbers) stay text.
     if re.fullmatch(r"[+-]?(0|[1-9]\d{0,14})", value):
         return int(value)
     if re.fullmatch(r"[+-]?((0|[1-9]\d*)\.\d*|\.\d+|(0|[1-9]\d*))([eE][+-]?\d+)?", value):
@@ -243,7 +241,7 @@ def typed(value: str):
 
 
 def check(op: dict) -> dict:
-    """The operation with its numbers worked out, or ValueError saying what's wrong."""
+    """The operation validated and normalized, or ValueError."""
     kind = op.get("op")
     if kind == "set":
         row, col = parse_cell(op.get("cell", ""))
@@ -273,7 +271,7 @@ def check(op: dict) -> dict:
 
 
 class CsvGrid:
-    """A CSV file's rows, with the operations' meaning (rows grow as cells are set)."""
+    """A CSV file's rows with the operations applied (rows grow as cells are set)."""
 
     def __init__(self, rows: list[list[str]]):
         self.rows = rows
@@ -309,8 +307,8 @@ class CsvGrid:
 
 class ExcelGrid:
     """One worksheet. openpyxl moves cells on insert and delete but leaves
-    formulas and merged cells pointing where they did, so after each insert
-    or delete, references are moved the way Excel moves them (see moved_ref)."""
+    formula references and merged cells in place; they are moved here the
+    way Excel moves them (moved_ref)."""
 
     def __init__(self, sheet, book):
         self.sheet = sheet
@@ -413,7 +411,7 @@ def moved_formula(formula: str, home: str, move: Move) -> str:
     try:
         tokens = Tokenizer(formula)
     except Exception:
-        return formula  # something openpyxl can't parse: leave it alone
+        return formula  # unparseable: left as is
     changed = False
     for token in tokens.items:
         if token.type != "OPERAND" or token.subtype != "RANGE":
@@ -459,9 +457,8 @@ def describe(op: dict, sheet: str, before: str, many_sheets: bool) -> str:
 def apply(file: Path, ops: list[dict], dry_run: bool = False) -> dict:
     """Apply the operations in order, and save unless dry_run.
 
-    Returns what happened, for the review: each operation in words, the
-    cells set and the rows inserted (where they ended up after the later
-    operations), and the new version of the file.
+    Returns each operation described in words, the cells set and rows
+    inserted (positions after all operations), and the new version.
     """
     if len(ops) > MAX_OPS:
         raise ValueError(f"At most {MAX_OPS} changes at a time.")
@@ -543,8 +540,7 @@ def shift(cells: list, inserted: list, sheet: str, op: dict) -> tuple[list, list
 
 
 def save(file: Path, ops: list[dict], base_version: str) -> str:
-    """The page's autosave: apply the user's edits if the file is still the
-    version they were made on. Returns the new version."""
+    """Apply the user's edits if the file is still at `base_version`. Returns the new version."""
     if version(file) != base_version:
         raise Changed()
     return apply(file, ops)["version"]
@@ -556,9 +552,8 @@ def save(file: Path, ops: list[dict], base_version: str) -> str:
 
 
 def propose(conversation: Conversation, path: str, ops: list[dict]) -> list[str]:
-    """Record the agent's operations as a proposal (added to a pending one for
-    the same file); returns all its changes in words. Checked by applying them
-    to the file without saving, so a bad operation is refused now, not at review."""
+    """Record the agent's operations as a proposal (extending a pending one for
+    the same file); returns all its changes in words. Validated by a dry run."""
     file = in_chat(conversation, path)
     if file is None:
         raise ValueError(
@@ -597,8 +592,8 @@ def propose(conversation: Conversation, path: str, ops: list[dict]) -> list[str]
 
 
 def review(conversation: Conversation, proposal: documents.Proposal) -> dict:
-    """What the page needs to review a proposal: each change in words, and
-    the file as it would be with all of them, with the changed cells marked."""
+    """A proposal for review: each change in words, and a preview of the file
+    with all of them applied and the changed cells marked."""
     file = in_chat(conversation, proposal.path)
     if file is None:
         raise ValueError(f"{proposal.path} no longer exists.")
@@ -625,7 +620,7 @@ def resolve(
     conversation: Conversation, proposal: documents.Proposal, accepted: list[int]
 ) -> str | None:
     """Apply the accepted changes (by their position, from 0) to the file.
-    None accepted: the file is left alone. Returns the new version."""
+    With none accepted the file is unchanged. Returns the new version."""
     file = in_chat(conversation, proposal.path)
     if file is None:
         raise ValueError(f"{proposal.path} no longer exists.")

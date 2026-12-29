@@ -1,23 +1,25 @@
-"""The web API: the same agent as the CLI, streamed over HTTP.
+"""The web API.
 
-Run:  uv run python -m data_agent.server
-Then: curl -X POST localhost:8000/api/conversations
+Run: uv run python -m data_agent.server
 
     POST /api/conversations                 -> {"id": "..."}
     GET  /api/conversations                 -> [{"id", "title"}], newest first
     GET  /api/conversations/{id}            -> {"id", "title", "busy", "turns"}
+    PATCH  /api/conversations/{id}          {"title"} -> rename ("" restores the default)
+    DELETE /api/conversations/{id}          -> 409 while a turn is running
     PUT  /api/conversations/{id}/uploads/{name}  -> upload a file (the raw bytes)
     POST /api/conversations/{id}/messages   -> a stream of Server-Sent Events
                                                body: {"text", "files": [upload names]}
     GET  /api/conversations/{id}/files/outputs/{path}  -> an artifact (chart, CSV, ...)
 
-    POST   /api/projects                    {"name", "industry"} -> {"id"}
+    POST   /api/projects                    {"name", "industry", "instructions"?} -> {"id"}
     GET    /api/projects                    -> [{"id", "name", "industry"}], newest first
     GET    /api/projects/{id}               -> {"id", "name", "instructions", "industry",
                                                 "files", "conversations"}
                                             (conversations: [{"id", "title", "updated"}],
                                              the most recently used first)
     PATCH  /api/projects/{id}               {"name"?, "instructions"?}
+    DELETE /api/projects/{id}               -> with its files, chats and schedules
     PUT    /api/projects/{id}/files/{name}  -> upload a document (the raw bytes)
     GET    /api/projects/{id}/files/{name}  -> download it
     DELETE /api/projects/{id}/files/{name}
@@ -47,16 +49,12 @@ Then: curl -X POST localhost:8000/api/conversations
     POST   /api/schedules/tick             -> run what is due, for a cloud cron
                                                (Authorization: Bearer <SCHEDULER_TOKEN>)
 
-Server-Sent Events (SSE) are just a long HTTP response in a simple text
-format. Each agent event becomes one message:
+Each agent event is one SSE message:
 
     event: tool_start
     data: {"type": "tool_start", "id": "...", "name": "run_sql", ...}
-    <blank line>
 
-How it fits together: agent.run_turn() is a normal (synchronous) generator.
-FastAPI's StreamingResponse runs it on a worker thread and sends each string
-it yields to the browser as soon as it is produced. No async rewrite needed.
+agent.run_turn() is synchronous; StreamingResponse iterates it on a worker thread.
 """
 
 import hmac
@@ -87,18 +85,16 @@ from data_agent import (
 )
 from data_agent.conversations import Conversation
 
-# Every conversation is kept in memory while the server runs (each one holds
-# its lock and the turn in progress), and saved to SQLite after each change.
+# In memory for the process lifetime (locks, turns in progress); persisted to SQLite.
 CONVERSATIONS: dict[str, Conversation] = {}
-# industries.yaml and skills/, read once at startup (a mistake stops the server there).
+# Loaded at startup; an invalid file stops the server.
 INDUSTRIES: list[dict] = industries.cached()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Runs once when the server starts: bring back the saved conversations,
-    and start the scheduler's timer (unless SCHEDULER=off)."""
-    for conversation in conversations.load_all():  # oldest first, like new ones
+    """Load saved conversations and start the scheduler timer (unless SCHEDULER=off)."""
+    for conversation in conversations.load_all():
         CONVERSATIONS[conversation.id] = conversation
     stop = threading.Event()
     if os.environ.get("SCHEDULER", "on") != "off":
@@ -119,23 +115,21 @@ class WorkflowRun(BaseModel):
 
 class Message(BaseModel):
     text: str = Field(min_length=1, max_length=10_000)
-    # Names of files uploaded to this conversation's uploads/ to attach.
+    # Names in this conversation's uploads/ to attach.
     files: list[str] = Field(default_factory=list, max_length=10)
-    # The document open in the side pane (outputs/x.md or project/x.md), if any.
+    # The document open in the side pane (outputs/x.md or project/x.md).
     document: str | None = Field(default=None, max_length=300)
-    # A workflow run: which one and its inputs, kept on the turn so the page
-    # can show them as a summary and rerun it with changes.
+    # Stored on the turn for the page's run summary and rerun.
     workflow: WorkflowRun | None = None
-    # The user's time zone (IANA, from the browser), for times the agent sets.
+    # IANA time zone from the browser.
     timezone: str | None = Field(default=None, max_length=64)
 
 
 class NewConversation(BaseModel):
-    project_id: str | None = None  # start the chat inside this project
-    industry: str | None = None  # the industry the user is in (a chat in a project: the project's)
+    project_id: str | None = None
+    industry: str | None = None  # required without project_id; a project chat takes the project's
 
 
-# Every chat and project belongs to one industry, so it is listed in that one only.
 @app.post("/api/conversations")
 def create_conversation(body: NewConversation) -> dict:
     project_id, industry = body.project_id, body.industry
@@ -173,7 +167,7 @@ def get_conversation(conversation_id: str) -> dict:
     return {
         "id": conversation.id,
         "title": title(conversation),
-        # True while a turn is running: the page then checks back until done.
+        # True while a turn is running.
         "busy": conversation.lock.locked(),
         "turns": conversation.turns,
         "project_id": conversation.project_id,
@@ -181,8 +175,31 @@ def get_conversation(conversation_id: str) -> dict:
     }
 
 
+class ConversationChange(BaseModel):
+    title: str = Field(max_length=120)
+
+
+@app.patch("/api/conversations/{conversation_id}")
+def rename_conversation(conversation_id: str, body: ConversationChange) -> dict:
+    conversation = find(conversation_id)
+    conversation.title = body.title.strip() or None
+    conversations.set_title(conversation.id, conversation.title)
+    return {"title": title(conversation)}
+
+
+@app.delete("/api/conversations/{conversation_id}")
+def delete_conversation(conversation_id: str) -> dict:
+    conversation = find(conversation_id)
+    # Held until deletion: no turn can start meanwhile.
+    if not conversation.lock.acquire(blocking=False):
+        raise HTTPException(409, "This conversation is still answering a question.")
+    CONVERSATIONS.pop(conversation.id, None)
+    conversations.delete(conversation.id)
+    return {"ok": True}
+
+
 def industry_of(conversation: Conversation) -> str | None:
-    """The chat's industry, else its project's (chats made before chats had one)."""
+    """The chat's industry, else its project's."""
     if conversation.industry or not conversation.project_id:
         return conversation.industry
     project = projects.get(conversation.project_id)
@@ -197,15 +214,17 @@ def find(conversation_id: str) -> Conversation:
 
 
 def last_active(conversation: Conversation) -> float:
-    """When the last question was asked (seconds since 1970). Turns saved before
-    turns had a time fall back to when the chat was created."""
+    """When the last question was asked (epoch seconds); the creation time for
+    turns saved without a time."""
     if conversation.turns and "at" in conversation.turns[-1]:
         return conversation.turns[-1]["at"]
     return conversation.created
 
 
 def title(conversation: Conversation) -> str:
-    """The first question, shortened: good enough for a sidebar."""
+    """The renamed title, else the first question, shortened."""
+    if conversation.title:
+        return conversation.title
     if not conversation.turns:
         return "New conversation"
     first = conversation.turns[0]
@@ -242,22 +261,16 @@ def send_message(conversation_id: str, message: Message) -> StreamingResponse:
             message.workflow.model_dump() if message.workflow else None,
         ),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache"},  # proxies must not hold events back
+        headers={"Cache-Control": "no-cache"},
     )
 
 
 class ClosingStreamingResponse(StreamingResponse):
     """A StreamingResponse that always closes its generator when it ends.
 
-    When the browser disconnects (or presses Stop), Starlette stops reading
-    our generator, but it does not close it: that is left to Python's garbage
-    collector, which may take minutes or never happen. Until it is closed, the
-    turn is not rolled back and the conversation's lock is never released.
-
-    Closing it here raises GeneratorExit at the generator's current `yield`,
-    so stream_turn's `finally` runs right away. (Starlette first waits for the
-    worker thread to finish its current step, so the generator is paused,
-    never running, at this point.)
+    On disconnect Starlette stops iterating without closing the generator.
+    Closing it here runs stream_turn's `finally` (rollback, lock release)
+    immediately. The generator is suspended at this point.
     """
 
     def __init__(self, generator, **kwargs):
@@ -268,7 +281,7 @@ class ClosingStreamingResponse(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            self.generator.close()  # does nothing if it already finished
+            self.generator.close()
 
 
 def stream_turn(
@@ -279,21 +292,18 @@ def stream_turn(
     workflow: dict | None = None,
 ):
     """Run one agent turn, record its events, and send each as an SSE message."""
-    # The lock is taken HERE, inside the generator, so the `finally` below
-    # always releases it.
+    # Acquired inside the generator: the `finally` below releases it.
     if not conversation.lock.acquire(blocking=False):
         yield sse({"type": "error", "message": "This conversation is busy."})
         return
-    # Record the turn as it happens, so reopening the conversation (even
-    # mid-turn) shows the same thing the live stream did.
+    # Recorded live: a reopened conversation shows the turn in progress.
     events: list[dict] = []
     turn = {"question": text, "files": files or [], "events": events, "at": time.time()}
     if workflow:
         turn["workflow"] = workflow
     conversation.turns.append(turn)
     try:
-        # closing(): if we are stopped, run_turn is closed right away, so its
-        # rollback is done before the `finally` below saves the history.
+        # closing(): run_turn's rollback completes before the `finally` below saves.
         with closing(agent.run_turn(conversation, text, files or [], document)) as turn:
             for event in turn:
                 record(events, event)
@@ -301,27 +311,21 @@ def stream_turn(
         events.append({"type": "done"})
         yield sse({"type": "done"})
     finally:
-        # Runs when the turn finishes, fails, or the browser disconnects
-        # (Python then closes this generator, raising GeneratorExit inside
-        # run_turn, which rolls the unfinished turn back).
+        # Runs on finish, failure or disconnect (GeneratorExit rolls back run_turn).
         if not events or events[-1]["type"] not in ("done", "error"):
-            # The browser left mid-turn. Say so, or the replayed page would
-            # show a tool spinning forever.
+            # Disconnected mid-turn: recorded for the replayed transcript.
             events.append({"type": "error", "message": "Stopped before finishing."})
         try:
-            # Saved once per turn, when it ends. If the server dies mid-turn,
-            # that turn is lost, but the saved history is never half a turn.
+            # Saved once per turn: the stored history contains only complete turns.
             conversations.save(conversation)
         finally:
             conversation.lock.release()
 
 
-# Uploads. The user's own files, so trusted more than the sandbox's output,
-# but the name and size still come from the browser: check both.
+# Uploads: the name and size come from the client and are validated.
 
 MAX_UPLOAD_BYTES = 25_000_000
-# PDFs are sent to Claude inside the request (base64, a third bigger), and a
-# request may be at most 32 MB in total.
+# PDFs are sent base64-encoded in the request (32 MB request limit).
 MAX_PDF_BYTES = 10_000_000
 
 
@@ -343,8 +347,7 @@ async def receive_upload(folder: Path, name: str, request: Request) -> int:
     is_pdf = name.lower().endswith(".pdf")
     limit = MAX_PDF_BYTES if is_pdf else MAX_UPLOAD_BYTES
 
-    # Read in chunks and stop as soon as it is too big, instead of first
-    # taking in however much the client decides to send.
+    # Read in chunks, stopping at the size limit.
     data = bytearray()
     async for chunk in request.stream():
         data += chunk
@@ -355,21 +358,16 @@ async def receive_upload(folder: Path, name: str, request: Request) -> int:
 
     if folder.resolve() != folder.parent.resolve() / folder.name:
         raise HTTPException(400, "The upload folder is not usable.")  # a planted symlink
-    # Write a temporary file, then rename it over the target. The rename
-    # replaces whatever is at folder/<name> (even a symlink) instead of
-    # writing through it, and a half-written file is never visible.
+    # Atomic replace: replaces a symlink at the target instead of writing through it.
     temporary = folder / f".{uuid.uuid4().hex}.part"
     temporary.write_bytes(data)
     os.replace(temporary, folder / name)
     return len(data)
 
 
-# Artifact files. These are written by model-generated code in the sandbox,
-# so they are untrusted, but this server runs on the host. The danger is the
-# server being tricked into reading or showing something it shouldn't.
+# Artifact files are written by untrusted sandbox code and served from the host.
 
-# Only these are shown in the page. Everything else is downloaded, never
-# displayed: an .html or .svg file could otherwise run scripts on our origin.
+# Served inline; everything else is sent as an attachment (HTML/SVG could run scripts).
 INLINE_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -378,11 +376,9 @@ INLINE_TYPES = {
 }
 
 FILE_HEADERS = {
-    # Browsers must believe our Content-Type, not guess from the bytes.
     "X-Content-Type-Options": "nosniff",
-    # Even if a file is opened directly, it may not run or load anything.
     "Content-Security-Policy": "default-src 'none'",
-    # The agent may overwrite chart.png in a later turn: always re-check.
+    # artifacts can be overwritten by later turns
     "Cache-Control": "no-cache",
 }
 
@@ -396,7 +392,7 @@ def get_output_file(conversation_id: str, path: str) -> FileResponse:
 def file_response(file: Path | None) -> FileResponse:
     """Send a file with the safety headers: images inline, the rest downloaded."""
     if file is None:
-        # Same answer for "missing" and "not allowed": don't reveal which.
+        # Same response for missing and disallowed paths.
         raise HTTPException(404, "No such file.")
     media_type = INLINE_TYPES.get(file.suffix.lower())
     return FileResponse(
@@ -414,12 +410,12 @@ def safe_output_path(work: Path, path: str) -> Path | None:
 
 
 # ---- Projects ----------------------------------------------------------------
-# Not kept in memory like conversations: each request reads the database.
 
 
 class NewProject(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    industry: str  # an id from industries.yaml
+    industry: str
+    instructions: str = Field(default="", max_length=4000)
 
 
 class ProjectChange(BaseModel):
@@ -438,7 +434,8 @@ def find_project(project_id: str) -> projects.Project:
 def create_project(body: NewProject) -> dict:
     if industries.find(INDUSTRIES, body.industry) is None:
         raise HTTPException(422, "No such industry.")
-    return {"id": projects.create(body.name.strip() or "Untitled project", body.industry).id}
+    name = body.name.strip() or "Untitled project"
+    return {"id": projects.create(name, body.industry, body.instructions.strip()).id}
 
 
 @app.get("/api/projects")
@@ -451,7 +448,7 @@ def get_project(project_id: str) -> dict:
     """Everything the project page shows."""
     project = find_project(project_id)
     chats = [c for c in CONVERSATIONS.values() if c.project_id == project.id]
-    chats.sort(key=last_active, reverse=True)  # the chat used most recently first
+    chats.sort(key=last_active, reverse=True)
     return {
         "id": project.id,
         "name": project.name,
@@ -472,6 +469,30 @@ def change_project(project_id: str, body: ProjectChange) -> dict:
     return {"ok": True}
 
 
+@app.delete("/api/projects/{project_id}")
+def delete_project(project_id: str) -> dict:
+    """Delete the project with its files, chats and schedules. 409 while any of
+    its chats is running a turn."""
+    find_project(project_id)
+    chats = [c for c in CONVERSATIONS.values() if c.project_id == project_id]
+    # Held until deletion: no turn can start meanwhile.
+    held = []
+    for chat in chats:
+        if not chat.lock.acquire(blocking=False):
+            for other in held:
+                other.lock.release()
+            raise HTTPException(409, "A chat in this project is still answering a question.")
+        held.append(chat)
+    for schedule in schedules.list_all():
+        if schedule.project_id == project_id:
+            schedules.delete(schedule.id)
+    for chat in chats:
+        CONVERSATIONS.pop(chat.id, None)
+        conversations.delete(chat.id)
+    projects.delete(project_id)
+    return {"ok": True}
+
+
 @app.put("/api/projects/{project_id}/files/{name}")
 async def upload_project_file(project_id: str, name: str, request: Request) -> dict:
     """Upload a document to the project. Same name again: replaced."""
@@ -488,16 +509,14 @@ def get_project_file(project_id: str, name: str) -> FileResponse:
 
 
 class SaveRequest(BaseModel):
-    path: str = Field(min_length=1, max_length=300)  # e.g. "outputs/chart.png"
+    path: str = Field(min_length=1, max_length=300)
 
 
 @app.post("/api/conversations/{conversation_id}/save-to-project")
 def save_to_project(conversation_id: str, body: SaveRequest) -> dict:
-    """The "Save to project" button: the same as the agent's tool, described
-    by the chat's title."""
+    """The "Save to project" button: tools.save_to_project, described by the chat's title."""
     conversation = find(conversation_id)
     try:
-        # No question yet: no title worth using ("New conversation").
         description = title(conversation) if conversation.turns else ""
         return {"name": tools.save_output(conversation, body.path, description)}
     except ValueError as e:
@@ -528,8 +547,7 @@ def rename_project_file(project_id: str, name: str, body: FileRename) -> dict:
 
 
 # ---- All files -------------------------------------------------------------------
-# The Files page: every file the user uploaded or the agent made, in every
-# project and every chat, in one list.
+# The Files page: every upload and artifact across projects and chats.
 
 
 @app.get("/api/files")
@@ -585,7 +603,7 @@ def list_all_files() -> list[dict]:
                         "source_conversation": None,
                         "description": "",
                         "size": stat.st_size,
-                        # st_birthtime: when the file was made (macOS); else the last change.
+                        # st_birthtime where available (macOS), else mtime.
                         "created": getattr(stat, "st_birthtime", stat.st_mtime),
                         "modified": stat.st_mtime,
                         "industry": industry,
@@ -603,8 +621,7 @@ def get_upload_file(conversation_id: str, name: str) -> FileResponse:
 
 @app.delete("/api/conversations/{conversation_id}/files/{path:path}")
 def delete_chat_file(conversation_id: str, path: str) -> dict:
-    """Delete one of a chat's uploads or outputs (the chat's history keeps
-    mentioning it; its link then finds nothing)."""
+    """Delete one of a chat's uploads or outputs. The history is left unchanged."""
     conversation = find(conversation_id)
     if conversation.lock.locked():
         raise HTTPException(423, "The agent is still answering: delete it when it has finished.")
@@ -619,8 +636,8 @@ def delete_chat_file(conversation_id: str, path: str) -> dict:
 
 
 # ---- Documents in the side pane ------------------------------------------------
-# Markdown and text files the user reads and edits on the page (documents.py).
-# A save names the version it was based on; a newer file wins (409).
+# Markdown and text files (documents.py). A save names its base version;
+# a newer file wins (409).
 
 
 class DocumentSave(BaseModel):
@@ -650,7 +667,7 @@ def get_chat_document(conversation_id: str, path: str) -> dict:
 def put_chat_document(conversation_id: str, path: str, body: DocumentSave) -> dict:
     conversation = find(conversation_id)
     if conversation.lock.locked():
-        # 423, not 409: nothing changed underneath; the page tries again later.
+        # 423: busy; the page retries.
         raise HTTPException(423, "The agent is still answering: save when it has finished.")
     return save_document(document_or_404(documents.in_chat(conversation, path)), body)
 
@@ -669,8 +686,7 @@ def put_project_document(project_id: str, name: str, body: DocumentSave) -> dict
     return save_document(document_or_404(file), body)
 
 
-# Spreadsheets: the page saves a list of operations (sheets.py), so only the
-# cells it changed are written.
+# Spreadsheets: saves are lists of operations (sheets.py).
 
 
 class SheetSave(BaseModel):
@@ -776,7 +792,7 @@ def resolve_proposal(conversation_id: str, proposal_id: str, body: Resolution) -
 
 @app.get("/api/industries")
 def list_industries() -> list[dict]:
-    # Without the skills' reference.md text: long, and only the agent reads it.
+    # reference.md is omitted: only the agent reads it.
     return [
         {**industry, "workflows": [
             {k: v for k, v in w.items() if k != "reference"} for w in industry["workflows"]
@@ -787,7 +803,7 @@ def list_industries() -> list[dict]:
 
 class WorkflowStart(BaseModel):
     inputs: dict[str, str] = Field(default_factory=dict, max_length=10)
-    # A rerun: refill this project's instructions instead of making a project.
+    # A rerun: refill this project's instructions.
     project_id: str | None = Field(default=None, max_length=100)
 
 
@@ -796,8 +812,7 @@ def start_workflow(industry_id: str, workflow_id: str, body: WorkflowStart) -> d
     """A new project for the workflow (or, for a rerun, the project given, its
     instructions refilled), and the first question to ask in it.
 
-    The browser then starts a chat in the project and sends the question, as
-    if the user had typed it, so the run looks like any other chat.
+    The browser then starts a chat in the project and sends the question.
     """
     _, filled, project = start_or_raise(industry_id, workflow_id, body.inputs, body.project_id)
     return {"project_id": project.id, "prompt": filled["prompt"]}
@@ -818,9 +833,8 @@ def start_or_raise(
 def record(events: list[dict], event: dict) -> None:
     """Add an event to a turn's transcript, keeping it the size of what it shows.
 
-    Streamed text arrives in many small text_deltas: join them into one. The
-    final answer is the same text again, so it replaces the streamed copy.
-    (web/src/App.tsx does exactly the same, so live and replayed pages match.)
+    Consecutive text_deltas are merged; the final answer replaces the streamed
+    copy. Must match the client's reducer in web/src/App.tsx.
     """
     last = events[-1] if events else None
     if event["type"] == "text_delta" and last and last["type"] == "text_delta":
@@ -836,18 +850,16 @@ def sse(event: dict) -> str:
 
 
 # ---- Schedules ---------------------------------------------------------------
-# A scheduled run is a rerun the server does by itself: refill the project's
-# instructions, start a chat in it, and run the turn with no browser attached
-# (stream_turn records and saves it, so the page shows it like any other).
+# A scheduled run is a server-side rerun: refill the project's instructions,
+# start a chat and run the turn with no browser attached (via stream_turn).
 #
-# tick() runs whatever is due. Two things call it: a timer thread (localhost,
-# or an always-on server) and POST /api/schedules/tick, for a cloud cron when
-# the server scales to zero (set SCHEDULER=off and SCHEDULER_TOKEN there).
+# tick() is called by a timer thread and by POST /api/schedules/tick (for a
+# cloud cron with scale-to-zero: SCHEDULER=off, SCHEDULER_TOKEN set).
 
 TICK_SECONDS = 30
 TICKING = threading.Lock()  # one tick at a time in this process
 
-# Added to a scheduled run's question: there is no one to answer a question.
+# Appended to a scheduled run's question.
 SCHEDULED_NOTE = (
     "\n\n(This is a scheduled run: no one is watching. Don't stop to ask: make the "
     "reasonable choice and say which in one clause. If you can't go on, stop and say why.)"
@@ -865,9 +877,9 @@ def scheduler_timer(stop: threading.Event) -> None:
 def tick() -> int:
     """Run the due schedules, one after another. Returns how many ran.
 
-    claim() makes sure only one server (or thread) runs each due schedule."""
+    claim() ensures each due schedule runs once across instances."""
     if not TICKING.acquire(blocking=False):
-        return 0  # a tick is already running here: it will see the due ones
+        return 0  # a tick is already running in this process
     try:
         ran = 0
         schedules.fail_stuck(time.time())
@@ -977,8 +989,7 @@ def list_schedules() -> list[dict]:
 
 @app.post("/api/schedules")
 def create_schedule(body: ScheduleCreate) -> dict:
-    """Schedule a workflow: in the project given (scheduling a run that just
-    finished), or in a new project like the Run button makes."""
+    """Schedule a workflow in the given project, or in a new one."""
     repeat = checked_repeat(
         frequency=body.frequency,
         time=body.time,
@@ -1014,8 +1025,8 @@ def update_schedule(schedule_id: str, body: ScheduleUpdate) -> dict:
 
 @app.get("/api/schedules/{schedule_id}/runs")
 def schedule_runs(schedule_id: str) -> list[dict]:
-    """The runs of the schedule's workflow in its project, newest first (also
-    the ones started by hand there, e.g. the first)."""
+    """The runs of the schedule's workflow in its project (manual runs
+    included), newest first."""
     schedule = schedules.get(schedule_id)
     if schedule is None:
         raise HTTPException(status_code=404, detail="No such schedule")
@@ -1031,8 +1042,7 @@ def delete_schedule(schedule_id: str) -> dict:
 
 @app.post("/api/schedules/{schedule_id}/run")
 def run_schedule_now(schedule_id: str) -> dict:
-    """Run it now: make it due and tick right away (in the background, since a
-    run takes minutes). Its next regular time stays as it was after this run."""
+    """Make it due and tick in the background. The regular next run time is kept."""
     find_schedule(schedule_id)
     schedules.run_soon(schedule_id)
     threading.Thread(target=tick, daemon=True).start()
@@ -1043,9 +1053,9 @@ def run_schedule_now(schedule_id: str) -> dict:
 def tick_endpoint(authorization: str | None = Header(default=None)) -> dict:
     """For a cloud cron (e.g. every 5 minutes) when the server scales to zero.
 
-    Runs the due schedules before answering, so the server stays awake while
-    they run (a scale-to-zero host may pause work done after the response).
-    Off unless SCHEDULER_TOKEN is set; send it as 'Authorization: Bearer <token>'."""
+    Runs due schedules before responding: a scale-to-zero host may suspend
+    work after the response. Disabled unless SCHEDULER_TOKEN is set; send it
+    as 'Authorization: Bearer <token>'."""
     token = os.environ.get("SCHEDULER_TOKEN", "")
     if not token:
         raise HTTPException(403, "The tick endpoint is off: set SCHEDULER_TOKEN to use it.")
@@ -1055,6 +1065,5 @@ def tick_endpoint(authorization: str | None = Header(default=None)) -> dict:
 
 
 if __name__ == "__main__":
-    # 127.0.0.1 = only this computer can connect. There is no login yet,
-    # so never bind to 0.0.0.0 (which would expose it to your network).
+    # Loopback only: the API has no authentication.
     uvicorn.run("data_agent.server:app", host="127.0.0.1", port=8000, reload=True)

@@ -1,4 +1,4 @@
-"""Talk to Claude through the official Anthropic SDK."""
+"""Claude calls through the Anthropic SDK."""
 
 import sys
 from collections.abc import Generator
@@ -17,27 +17,16 @@ def stream(
 ) -> Generator[dict, None, anthropic.types.Message]:
     """Send the conversation and stream Claude's reply as it is written.
 
-    Yields {"type": "text_delta", "text": "..."} for each piece of text, then
-    RETURNS the complete message (with any tool_use blocks). A generator's
-    return value is what `yield from` gives back, so the caller writes:
+    Yields {"type": "text_delta", "text": "..."} per text piece and returns the
+    complete message: `message = yield from llm.stream(...)`.
 
-        message = yield from llm.stream(...)
+    Closing the generator (GeneratorExit) closes the HTTP stream.
 
-    which passes every text_delta on to its own caller, then gets the message.
+    `tool_choice`: {"type": "none"} forces a text answer; tools are still sent
+    since the history contains tool calls.
 
-    If the caller stops listening (the browser disconnected), Python raises
-    GeneratorExit at the current `yield`; leaving the `with` block then closes
-    the HTTP connection, so Claude stops writing and we stop paying for it.
-
-    `tool_choice`: {"type": "none"} makes Claude answer in text without calling
-    a tool. The tools are still sent, because the history contains tool calls.
-
-    Prompt caching: every step of the agent loop re-sends the tools, the system
-    prompt and the whole history (attached PDFs included). `cache_control` asks
-    the API to cache all of it up to the last block, so the next step reads that
-    part from the cache at a small fraction of the price instead of paying for
-    it again. The cache only matches an identical prefix, so the history must
-    only ever grow at the end: never edit earlier messages.
+    Top-level `cache_control` caches the whole prefix. The cache matches an
+    identical prefix only: history must be append-only.
     """
     options = {"tool_choice": tool_choice} if tool_choice else {}
     with client.messages.stream(
@@ -57,8 +46,7 @@ def stream(
 
 
 def log_usage(usage) -> None:
-    """One line per request in the server log, to see what caching saves:
-    `cached` tokens cost a tenth or less of `new` ones; `written` a bit more."""
+    """Log one line of token usage per request (new, cached, written)."""
     print(
         f"tokens: {usage.input_tokens} new, {usage.cache_read_input_tokens or 0} cached, "
         f"{usage.cache_creation_input_tokens or 0} written to cache, {usage.output_tokens} out",

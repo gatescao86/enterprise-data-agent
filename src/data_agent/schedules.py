@@ -1,16 +1,12 @@
-"""Schedules: run a workflow again on its own, daily, weekly, monthly or quarterly.
+"""Schedules: rerun a workflow daily, weekly, monthly or quarterly.
 
-A schedule belongs to a workflow's project. Each run is a new chat in that
-project, made by the server exactly like a rerun (server.run_scheduled).
+A schedule belongs to a workflow's project; each run is a new chat in that
+project (server.run_scheduled).
 
-Times are kept in the user's own time zone (an IANA name such as
-"America/New_York", from the browser), because a server in the cloud usually
-runs in UTC. `next_run` is stored as seconds since 1970 (UTC), so finding the
-due schedules is a plain comparison.
+Times are in the user's IANA time zone. `next_run` is a UTC epoch timestamp.
 
-Built to run on more than one server at once: a run starts only after
-claim() wins an atomic UPDATE, so two instances (or a timer and a cron call)
-never run the same schedule twice.
+Safe across multiple instances: a run starts only after claim() wins an
+atomic UPDATE.
 """
 
 import calendar
@@ -29,7 +25,7 @@ from data_agent import db as database
 FREQUENCIES = ("daily", "weekly", "monthly", "quarterly")
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 QUARTER_MONTHS = (1, 4, 7, 10)
-# A run still 'running' after this long died with its server: it counts as failed.
+# A run still 'running' after this long is marked failed.
 STUCK_AFTER = 2 * 60 * 60
 
 COLUMNS = (
@@ -47,7 +43,7 @@ class Schedule:
     inputs: dict
     frequency: str
     weekday: int | None  # 0 = Monday; weekly only
-    day: int | None  # 1-31; monthly and quarterly only (a shorter month: its last day)
+    day: int | None  # 1-31; monthly and quarterly only (clamped to the month's last day)
     time: str  # "HH:MM" in `timezone`
     timezone: str
     enabled: bool = True
@@ -120,8 +116,8 @@ def check(
 
 def change(current: dict, **changes) -> dict | None:
     """`current` with the given fields changed (None = unchanged), checked; or
-    None if nothing is changed. A new frequency keeps only the weekday or day
-    given with it (each frequency uses its own)."""
+    None if nothing changed. A new frequency keeps only the weekday or day
+    given with it."""
     changes = {key: value for key, value in changes.items() if value is not None}
     if not changes:
         return None
@@ -134,8 +130,7 @@ def change(current: dict, **changes) -> dict | None:
 def next_run(repeat: dict, after: float) -> float:
     """The first run time strictly after `after`, as seconds since 1970.
 
-    Worked out on the calendar of the schedule's time zone, so 9:00 stays 9:00
-    across daylight-saving changes."""
+    Computed in the schedule's time zone: wall-clock time is kept across DST."""
     zone = ZoneInfo(repeat["timezone"])
     now = datetime.fromtimestamp(after, zone)
     hour, minute = (int(part) for part in repeat["time"].split(":"))
@@ -152,8 +147,8 @@ def next_run(repeat: dict, after: float) -> float:
             candidate = at(now.date() + timedelta(days=ahead + step))
         return candidate.timestamp()
 
-    # Monthly or quarterly: the first fitting month, from this one on. A day
-    # the month doesn't have (the 31st in April) is its last day.
+    # Monthly or quarterly: the first matching month from this one on, with the
+    # day clamped to the month's last day.
     for months in range(13):
         year, month = divmod(now.month - 1 + months, 12)
         year, month = now.year + year, month + 1
@@ -167,7 +162,7 @@ def next_run(repeat: dict, after: float) -> float:
 
 
 def describe(repeat: dict) -> str:
-    """'Weekly on Monday at 9:00', for people (and the agent)."""
+    """'Weekly on Monday at 9:00'."""
     hour, minute = repeat["time"].split(":")
     at = f"at {int(hour)}:{minute}"
     match repeat["frequency"]:
@@ -255,8 +250,8 @@ def update(
 ) -> Schedule | None:
     """Change the repeat setting (from check()), the inputs, or pause/resume.
 
-    A new repeat setting, or resuming, counts from now: a paused schedule
-    doesn't catch up on the runs it skipped."""
+    A new repeat setting, or resuming, counts from now: skipped runs are not
+    caught up."""
     schedule = get(schedule_id)
     if schedule is None:
         return None
@@ -322,10 +317,8 @@ def due(now: float) -> list[Schedule]:
 def claim(schedule: Schedule, now: float) -> bool:
     """Take a due schedule for running. True for exactly one caller.
 
-    One UPDATE checks it is still due and marks it running, and moves
-    next_run to the next time after now. A run missed while no server was up
-    therefore runs once, not once per missed time. Another server that saw
-    the same due schedule finds the row changed and gets False."""
+    One UPDATE checks it is still due, marks it running and moves next_run
+    past now. Missed runs collapse into one."""
     with closing(database.connect()) as db, db:
         changed = db.execute(
             """UPDATE schedules SET next_run = ?, last_status = 'running', last_run = ?
@@ -346,8 +339,7 @@ def finish(schedule_id: str, status: str, conversation_id: str | None) -> None:
 
 
 def fail_stuck(now: float) -> int:
-    """Runs still 'running' after STUCK_AFTER died with their server: mark them
-    failed, so the schedule runs again. Returns how many."""
+    """Mark runs still 'running' after STUCK_AFTER as failed. Returns how many."""
     with closing(database.connect()) as db, db:
         return db.execute(
             """UPDATE schedules SET last_status = 'failed'

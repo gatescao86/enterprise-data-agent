@@ -1,16 +1,12 @@
-"""Semantic models: hand-curated YAML files that explain each data domain.
+"""Semantic models: one curated YAML file per data domain in semantic/.
 
-Each file in semantic/ describes one domain (tables, joins, metrics, caveats,
-verified queries). Claude sees only a short index of the domains in its
-system prompt, and loads a domain's full file with the load_domain tool when
-a question needs it.
+The system prompt gets a one-line index per domain; load_domain returns a full file.
 """
 
 from pathlib import Path
 
 import yaml
 
-# src/data_agent/semantic.py -> parents[2] is the repo root.
 SEMANTIC_DIR = Path(__file__).resolve().parents[2] / "semantic"
 
 

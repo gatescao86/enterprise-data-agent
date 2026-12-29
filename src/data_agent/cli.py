@@ -1,15 +1,13 @@
-"""Chat with the agent in the terminal.
+"""Terminal chat with the agent.
 
-Run:  uv run python -m data_agent.cli
-
-The agent yields events; this file only decides how to print them.
+Run: uv run python -m data_agent.cli
 """
 
 import json
 
 from data_agent import agent, conversations, llm
 
-PREVIEW_CHARS = 300  # keep the terminal readable; Claude still gets everything
+PREVIEW_CHARS = 300  # display only; Claude gets the full output
 
 
 def main() -> None:
@@ -23,7 +21,7 @@ def main() -> None:
             break
         if not question:
             continue
-        mid_text = False  # True while Claude's streamed text is being printed
+        mid_text = False
         for event in agent.run_turn(conversation, question):
             if event["type"] == "text_delta":
                 if not mid_text:
@@ -35,7 +33,7 @@ def main() -> None:
                 print("\n")
                 mid_text = False
                 if event["type"] == "answer":
-                    continue  # already printed, piece by piece
+                    continue
             print_event(event)
 
 
@@ -49,7 +47,7 @@ def print_event(event: dict) -> None:
                     print(f"    {number}. {step}")
                 return
             step = tool_input.pop("step", None)
-            tool_input.pop("status", None)  # older chats
+            tool_input.pop("status", None)
             prefix = f"[step {step}] " if step else ""
             print(f"  {prefix}[tool] {event['name']}({json.dumps(tool_input)})")
         case "tool_end":

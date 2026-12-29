@@ -2,13 +2,12 @@
 
     workspace/projects/<project id>/files/   uploaded documents + saved artifacts
 
-Each file also has a row in the project_files table (see db.py) saying what
-it is: an upload or an artifact, a description, and the chat that made it.
-Unlike conversations, projects are not kept in memory: nothing about them
-runs for long, so every call simply reads or writes the database.
+Each file has a project_files row (db.py): kind (upload or artifact),
+description and source chat. Projects are not cached in memory.
 """
 
 import os
+import shutil
 import time
 import uuid
 from contextlib import closing
@@ -23,9 +22,9 @@ from data_agent import workspace
 class Project:
     id: str
     name: str
-    instructions: str = ""  # added to the agent's system prompt in every chat
+    instructions: str = ""  # added to the system prompt of the project's chats
     created: float = field(default_factory=time.time)
-    industry: str | None = None  # an id from industries.yaml
+    industry: str | None = None
 
 
 def files_folder(project_id: str) -> Path:
@@ -76,6 +75,15 @@ def update(project_id: str, name: str | None = None, instructions: str | None = 
             )
 
 
+def delete(project_id: str) -> None:
+    """Delete the project's row, its file rows and its folder. Its chats and
+    schedules are deleted by the caller."""
+    with closing(database.connect()) as db, db:
+        db.execute("DELETE FROM project_files WHERE project_id = ?", (project_id,))
+        db.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+    shutil.rmtree(workspace.ROOT / "projects" / project_id, ignore_errors=True)
+
+
 def add_file(
     project_id: str,
     name: str,
@@ -96,8 +104,7 @@ def add_file(
 def list_files(project_id: str) -> list[dict]:
     """The project's files, newest first, with their size.
 
-    Only rows whose file is really there: a file deleted by hand simply
-    disappears from the list.
+    Rows whose file is missing on disk are skipped.
     """
     with closing(database.connect()) as db:
         rows = db.execute(
@@ -136,9 +143,8 @@ def save_artifact(
 ) -> str:
     """Copy a chat's output file into the project. Returns the name it got.
 
-    `source` must already be checked (workspace.safe_file on outputs/). If the
-    name is taken, "chart.png" becomes "chart (2).png": saving never
-    overwrites anything already in the project.
+    `source` must already be checked (workspace.safe_file on outputs/). A taken
+    name gets a suffix ("chart (2).png"); existing files are not overwritten.
     """
     if not workspace.UPLOAD_NAME.match(name) or Path(name).suffix.lower() not in (
         workspace.PROJECT_TYPES
@@ -156,7 +162,7 @@ def save_artifact(
     while (folder / final).exists() or (folder / final).is_symlink():
         final = f"{base} ({number}){extension}"
         number += 1
-    # Temporary file, then rename: never half-written, never through a symlink.
+    # Atomic replace; does not follow a symlink at the target.
     temporary = folder / f".{uuid.uuid4().hex}.part"
     temporary.write_bytes(data)
     os.replace(temporary, folder / final)
@@ -165,8 +171,7 @@ def save_artifact(
 
 
 def split_name(name: str) -> tuple[str, str]:
-    """'chart.png' -> ('chart', '.png'). A chart spec keeps its double extension:
-    'map.vl.json' -> ('map', '.vl.json'), so a renamed copy is still a chart."""
+    """'chart.png' -> ('chart', '.png'); 'map.vl.json' -> ('map', '.vl.json')."""
     if name.lower().endswith(".vl.json"):
         return name[: -len(".vl.json")], name[-len(".vl.json") :]
     return Path(name).stem, Path(name).suffix
@@ -174,14 +179,14 @@ def split_name(name: str) -> tuple[str, str]:
 
 def delete_file(project_id: str, name: str) -> bool:
     """Remove the file and its row. False if there was no such file."""
-    if not workspace.UPLOAD_NAME.match(name):  # no "/" or "..": stay inside files/
+    if not workspace.UPLOAD_NAME.match(name):  # confine to files/
         return False
     with closing(database.connect()) as db, db:
         deleted = db.execute(
             "DELETE FROM project_files WHERE project_id = ? AND name = ?", (project_id, name)
         ).rowcount
     path = files_folder(project_id) / name
-    # unlink() removes a symlink itself, never the file it points to.
+    # unlink() removes the symlink itself.
     existed = path.is_file() or path.is_symlink()
     path.unlink(missing_ok=True)
     return bool(deleted) or existed
@@ -190,9 +195,8 @@ def delete_file(project_id: str, name: str) -> bool:
 def rename_file(project_id: str, name: str, new_name: str) -> str:
     """Rename a file in files/ (and its row). Returns the new name.
 
-    The type stays the same (a CSV stays a CSV: the agent and the editors go
-    by the extension), and an existing file is never overwritten. A chart's
-    picture (x.png beside x.vl.json) follows its chart.
+    The extension is kept, and an existing file is not overwritten (ValueError).
+    A chart's picture (x.png beside x.vl.json) is renamed with it.
     """
     folder = files_folder(project_id)
     if workspace.safe_file(folder, name) is None or not workspace.UPLOAD_NAME.match(name):
@@ -206,7 +210,7 @@ def rename_file(project_id: str, name: str, new_name: str) -> str:
     if new_name == name:
         return name
     target = folder / new_name
-    # Case-only renames on macOS: the "existing" file is this very file.
+    # Case-only rename on a case-insensitive file system.
     if (target.exists() or target.is_symlink()) and new_name.lower() != name.lower():
         raise ValueError(f"There is already a file named {new_name}.")
     os.rename(folder / name, target)

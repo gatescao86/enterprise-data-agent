@@ -1,13 +1,7 @@
-"""Tools Claude can ask us to run.
+"""The agent's tools: host-side functions, their definitions, and dispatch.
 
-A tool has two halves:
-  1. A plain Python function that does the work (runs on OUR machine).
-  2. A definition: name + description + JSON schema of its inputs. This is
-     all Claude ever sees. It reads the description to decide WHEN to use the
-     tool, and the schema to know WHAT arguments to send.
-
-Whatever a function returns is sent back to Claude: usually text, but a
-list of content blocks (a PDF, an image) goes back as it is.
+A function's return value is sent to Claude: text, or a list of content
+blocks (PDF, image).
 """
 
 import base64
@@ -36,8 +30,7 @@ from data_agent.conversations import Conversation
 
 
 def load_domain(name: str) -> str:
-    # Returns the whole YAML file: Claude reads YAML well, and the comments
-    # often carry the most useful warnings.
+    # Returns the whole YAML file, comments included.
     return semantic.domain_text(name)
 
 
@@ -49,8 +42,7 @@ def read_skill(name: str) -> str:
     return industries.skill_text(*found)
 
 
-# Guides: how-tos the agent reads when a task needs them (guides/<name>.md),
-# so the system prompt stays short. The system prompt says when to read each.
+# Guides: guides/<name>.md, read on demand.
 GUIDES_DIR = Path(__file__).resolve().parents[2] / "guides"
 GUIDES = sorted(p.stem for p in GUIDES_DIR.glob("*.md"))
 
@@ -62,7 +54,7 @@ def read_guide(name: str) -> str:
 
 
 def list_tables() -> str:
-    # Names only: 372 views with comments would cost thousands of tokens.
+    # Names only, to limit tokens.
     result = warehouse.list_tables()
     return "\n".join(row[0] for row in result["rows"])
 
@@ -79,7 +71,7 @@ def describe_table(table_name: str) -> str:
 TRIALS_SERVICE = "CLINICAL_TRIALS_RESEARCH_DATABASE.CT.CLINICAL_TRIALS_SEARCH_SERVICE"
 PUBMED_SERVICE = "PUBMED_BIOMEDICAL_RESEARCH_CORPUS.OA_COMM.PUBMED_CKE"
 SEARCH_MAX_RESULTS = 20
-EXCERPT_CHARS = 400  # of the matching text, per result: enough to judge relevance
+EXCERPT_CHARS = 400
 TRIAL_STATUSES = [
     "RECRUITING",
     "NOT_YET_RECRUITING",
@@ -99,8 +91,7 @@ def excerpt(text: str) -> str:
 
 
 def best_per_key(rows: list[dict], key: str, limit: int) -> list[dict]:
-    """The search returns text chunks, several per trial or paper: keep the
-    best-ranked chunk of each (results come best first)."""
+    """Keep the best-ranked chunk per trial or paper (results are best first)."""
     kept = {}
     for row in rows:
         kept.setdefault(row.get(key), row)
@@ -140,7 +131,7 @@ def search_pubmed(query: str, limit: int = 10) -> str:
     limit = max(1, min(limit, SEARCH_MAX_RESULTS))
     columns = ["PMID", "TITLE", "CITATION", "ARTICLE_URL", "CHUNK", "IS_RETRACTED"]
     rows = warehouse.search(PUBMED_SERVICE, query, columns, limit * 3)
-    # Retraction can't be filtered in the search itself, so drop them here.
+    # Retractions are filtered here; the search can't filter them.
     rows = [r for r in rows if str(r.get("IS_RETRACTED")).lower() != "true"]
     papers = best_per_key(rows, "PMID", limit)
     if not papers:
@@ -154,17 +145,14 @@ def search_pubmed(query: str, limit: int = 10) -> str:
     return "\n".join(lines)
 
 
-# Statements the agent is allowed to run. This is a quick second layer of
-# safety; the real protection is the read-only AGENT_RO role in Snowflake.
+# Allowed statement types: a second layer behind the read-only AGENT_RO role.
 ALLOWED_FIRST_WORDS = {"SELECT", "WITH", "SHOW", "DESCRIBE", "DESC"}
 
-# Rows sent back to Claude per query. Every row costs tokens.
+# Limits on a query result returned to Claude.
 SQL_MAX_ROWS = 100
-# And characters: a few rows of long text (paper chunks) can cost more than 100 short ones.
 SQL_MAX_CHARS = 30_000
 
-# Rows saved by run_sql(save_as=...). They go into a file, not into Claude's
-# context, so this can be much bigger.
+# Rows saved to a file by run_sql(save_as=...).
 DATASET_MAX_ROWS = 50_000
 
 
@@ -181,7 +169,7 @@ def run_sql(sql: str, save_as: str | None = None, work: Path | None = None) -> s
 
     if work is None:
         raise ValueError("save_as needs a workspace.")
-    workspace.dataset_path(work, save_as)  # check the name BEFORE spending a query on it
+    workspace.dataset_path(work, save_as)  # validated before running the query
     result = warehouse.query(sql, max_rows=DATASET_MAX_ROWS)
     if result["truncated"]:
         raise ValueError(
@@ -196,7 +184,7 @@ def run_python(code: str, conversation: Conversation) -> str:
     return analysis.run_python(code, conversation.workspace, project)
 
 
-# Sizes Claude accepts inside a request (base64 makes them a third bigger).
+# API limits for content blocks (before base64).
 MAX_PDF_BYTES = 10_000_000
 MAX_IMAGE_BYTES = 3_700_000
 IMAGE_TYPES = {
@@ -208,9 +196,7 @@ IMAGE_TYPES = {
 TEXT_TYPES = {".md", ".txt", ".json", ".html", ".svg"}
 TEXT_MAX_CHARS = 20_000
 
-# Claude reads a PDF page as its text plus a picture of the page (~1,500-3,000
-# tokens a page), and a PDF in the history is re-sent on every later step. So a
-# long PDF is opened a few pages at a time, only the pages the question needs.
+# PDFs over this many pages must be opened in page ranges (~1,500-3,000 tokens a page).
 MAX_PDF_PAGES = 20
 
 
@@ -228,8 +214,7 @@ def document_folder(path: str, conversation: Conversation) -> tuple[Path, str]:
 def read_document(
     path: str, conversation: Conversation, pages: str | None = None
 ) -> str | list[dict]:
-    """Open a file for Claude itself to read: a PDF or image as a content block,
-    a text file as text. CSV and Excel are better loaded with pandas.
+    """Open a file for Claude: a PDF or image as a content block, a text file as text.
 
     `pages` ("3-7" or "4") opens only those pages of a PDF. A PDF longer than
     MAX_PDF_PAGES must be opened this way."""
@@ -272,13 +257,12 @@ def read_document(
 def pdf_block(file: Path, path: str, pages: str | None) -> tuple[dict | None, str]:
     """A PDF as a "document" block for Claude, and a note about what was opened.
 
-    Without `pages`, a short PDF comes whole. A long one comes back as no block
-    and a note saying how many pages it has and how to open some of them, so a
-    200-page filing doesn't fill the conversation when one section is needed."""
+    Without `pages`, a PDF over MAX_PDF_PAGES returns no block and a note with
+    its page count."""
     try:
         reader = pypdf.PdfReader(file)
         total = len(reader.pages)
-    except Exception as e:  # pypdf raises many kinds for a broken or locked file
+    except Exception as e:  # pypdf raises various exceptions for broken or encrypted files
         raise ValueError(f"Can't read {path} as a PDF: {e}") from None
 
     if not pages:
@@ -328,8 +312,7 @@ def b64(data: bytes) -> str:
 
 
 def edit_document(path: str, edits: list[dict], conversation: Conversation) -> str:
-    """Propose changes to a document. The file itself is not changed: the user
-    reviews the changes in the side pane and accepts or rejects each one."""
+    """Propose changes to a document for review. The file is unchanged."""
     total = documents.propose(conversation, path, edits)
     return (
         f"Proposed {len(edits)} change(s) to {path} ({total} in all, waiting for review). "
@@ -355,15 +338,13 @@ def save_to_project(
     final = save_output(conversation, path, description, name)
     if final == wanted:
         return f"Saved to the project as project/{final}."
-    # Say it plainly either way: otherwise Claude may guess that a name clashed.
     return f"The name {wanted} was taken, so it was saved as project/{final}."
 
 
 def save_output(
     conversation: Conversation, path: str, description: str, name: str | None = None
 ) -> str:
-    """Copy one of this chat's output files into its project; returns the name it got.
-    Used by the save_to_project tool and by the page's "Save to project" button."""
+    """Copy one of this chat's output files into its project; returns the name it got."""
     if not conversation.project_id:
         raise ValueError("This chat is not in a project.")
     top, _, rest = path.partition("/")
@@ -374,8 +355,7 @@ def save_output(
     final = projects.save_artifact(
         conversation.project_id, source, name or source.name, description, conversation.id
     )
-    # An interactive chart (x.vl.json) travels with its picture (x.png), under
-    # the same name, so the project page can show the picture as a thumbnail.
+    # A chart (x.vl.json) is copied with its picture (x.png) under the same name.
     if rest.endswith(".vl.json"):
         picture = workspace.safe_file(outputs, rest.removesuffix(".vl.json") + ".png")
         if picture:
@@ -389,8 +369,7 @@ def save_output(
 def format_result(result: dict) -> str:
     """Turn {"columns", "rows", "truncated"} into compact text for Claude.
 
-    One line per row, values separated by " | ". Plain text like this is
-    cheaper in tokens than JSON and easy for the model to read.
+    One line per row, values separated by " | ".
     """
     lines = [" | ".join(result["columns"])]
     size = len(lines[0])
@@ -439,8 +418,7 @@ def manage_schedule(
         repeat = schedules.check(
             frequency, time, conversation.timezone or "UTC", weekday=weekday, day=day
         )
-        # Runs of this workflow in this chat's project (any of its chats; this
-        # one's latest turns may not be saved yet): schedule it there.
+        # The workflow already ran in this chat's project: schedule it there.
         runs = (
             conversations.workflow_runs(conversation.project_id) if conversation.project_id else []
         )
@@ -478,7 +456,7 @@ def manage_schedule(
         if inputs is not None:
             inputs = {k: str(v) for k, v in inputs.items()}
             found = industries.find(industries.cached(), schedule.industry, schedule.workflow_id)
-            industries.fill(found, inputs)  # a missing required input raises
+            industries.fill(found, inputs)
         schedule = schedules.update(schedule.id, repeat, inputs)
         return f"Updated: {schedule_line(schedule)}."
     raise ValueError(f"Unknown action {action!r}.")
@@ -514,8 +492,7 @@ TOOL_DEFINITIONS = [
         "input_schema": {
             "type": "object",
             "properties": {
-                # The enum is read from semantic/ when this module is imported,
-                # so Claude can only ask for domains that exist.
+                # Enum of existing domains, fixed at import.
                 "name": {"type": "string", "enum": semantic.domain_names()},
             },
             "required": ["name"],
@@ -532,7 +509,7 @@ TOOL_DEFINITIONS = [
         "input_schema": {
             "type": "object",
             "properties": {
-                # Read from skills/ when this module is imported, like load_domain's enum.
+                # Fixed at import.
                 "name": {
                     "type": "string",
                     "enum": [
@@ -650,7 +627,7 @@ SEARCH_TOOLS = [
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "What to look for, in plain words"},
-                # Not "status": older chats used that name for the progress line.
+                # "status" is the legacy name in older chats.
                 "trial_status": {
                     "type": "array",
                     "items": {"type": "string", "enum": TRIAL_STATUSES},
@@ -826,11 +803,8 @@ SAVE_TO_PROJECT = {
 }
 
 
-# Progress for the person waiting. On a task of several steps, Claude first
-# calls plan_steps with a short list of steps in business terms ("Map the trial
-# landscape"), and tags every later tool call with the step it belongs to. The
-# chat shows the list as a checklist. `step` is for the screen only: run()
-# drops it before calling the tool.
+# Progress display: plan_steps lists the steps; later tool calls carry `step`,
+# which run() removes before calling the tool.
 STEP = {
     "type": "integer",
     "description": (
@@ -957,8 +931,7 @@ FUNCTIONS = {
 }
 
 
-# Tools that need the conversation's workspace folder, or the whole
-# conversation (its folder, its project).
+# Tools that receive the workspace folder or the conversation.
 NEEDS_WORKSPACE = {"run_sql"}
 NEEDS_CONVERSATION = {
     "run_python",
@@ -973,14 +946,12 @@ NEEDS_CONVERSATION = {
 def run(name: str, tool_input: dict, conversation: Conversation):
     """Run the tool Claude asked for. tool_input becomes keyword arguments.
 
-    The folder and the conversation come from OUR code, never from Claude: if
-    Claude's input also contained a "work" or "conversation" key, Python would
-    raise "got multiple values for keyword argument", so it can't swap in
-    another folder or project.
+    `work` and `conversation` are supplied by the server. A tool_input key
+    with either name raises TypeError (multiple values for the argument).
     """
     if name not in FUNCTIONS:
         raise ValueError(f"Unknown tool: {name}")
-    # step: for the screen only. status: what older chats sent instead.
+    # display-only fields
     tool_input = {k: v for k, v in tool_input.items() if k not in ("step", "status")}
     if name in NEEDS_WORKSPACE:
         return FUNCTIONS[name](**tool_input, work=conversation.workspace)

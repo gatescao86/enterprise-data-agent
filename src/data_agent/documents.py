@@ -1,12 +1,9 @@
-"""Documents the user opens in the side pane: read, saved, and changed by the agent.
+"""Side-pane documents: markdown or text files in a chat's outputs/ or a project's files.
 
-A document is a markdown or text file in a chat's outputs/ or in a project's
-files. The user edits it directly (the page saves it), and the agent proposes
-changes with the edit_document tool. A proposal never touches the file: the
-user reviews it, and the page writes the text they accepted.
+The user saves edits directly; the agent's edit_document calls become
+proposals, which leave the file untouched until the user accepts them.
 
-Proposals live in the database, not in the workspace: the sandbox can write
-anywhere in the workspace, so code the model wrote could change them there.
+Proposals are stored in the database: the sandbox can write anywhere in the workspace.
 """
 
 import hashlib
@@ -64,14 +61,13 @@ def read(file: Path) -> dict:
 def write(file: Path, text: str, base_version: str | None = None) -> str:
     """Save text over the document; returns its new version.
 
-    With base_version: refuse (Changed) unless the file is still the version
-    the text was based on, so a stale page never overwrites newer changes.
+    With base_version: raises Changed unless the file is still at that version.
     """
     if len(text) > MAX_CHARS:
         raise ValueError(f"The document is over {MAX_CHARS:,} characters.")
     if base_version is not None and read(file)["version"] != base_version:
         raise Changed()
-    # Temporary file, then rename: never half-written, never through a symlink.
+    # Atomic replace; does not follow a symlink at the target.
     temporary = file.parent / f".{uuid.uuid4().hex}.part"
     temporary.write_text(text)
     os.replace(temporary, file)
@@ -89,7 +85,7 @@ class Proposal:
     base_text: str
     proposed_text: str
     status: str  # 'pending', 'resolved' or 'discarded'
-    kind: str = "document"  # or 'sheet' (see sheets.py: then the texts are a version and JSON)
+    kind: str = "document"  # or 'sheet' (sheets.py: texts are a version and JSON)
 
 
 COLUMNS = "id, conversation_id, path, base_text, proposed_text, status, kind"
@@ -118,9 +114,8 @@ def propose(conversation: Conversation, path: str, edits: list[dict]) -> int:
     """Record the agent's edits to a document as a proposal; returns how many
     edits it has made to it in all.
 
-    A second call adds to the pending proposal for the same document, so the
-    user reviews one set of changes. If the file changed since that proposal
-    was made, the old one is dropped and the new one starts from the file.
+    Further calls extend the document's pending proposal. If the file changed
+    since that proposal was made, it is dropped and a new one starts from the file.
     """
     file = in_chat(conversation, path)
     if file is None:
@@ -177,11 +172,10 @@ def set_status(proposal_id: str, status: str) -> None:
 
 
 def resolve(conversation: Conversation, proposal: Proposal, text: str | None) -> str | None:
-    """Finish a review: write the text the user accepted (None: they rejected
-    everything, so the file is left alone). Returns the file's new version.
+    """Finish a review: write the accepted text (None: all rejected, file left
+    as is). Returns the file's new version.
 
-    Refused (Changed) if the file changed since the proposal was made: the
-    review was of changes to text that no longer exists.
+    Raises Changed if the file changed since the proposal was made.
     """
     file = in_chat(conversation, proposal.path)
     if file is None:

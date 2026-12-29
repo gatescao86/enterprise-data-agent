@@ -1,17 +1,16 @@
-"""Run SQL on Snowflake: read-only, on one of two connections.
+"""Read-only SQL on Snowflake, on one of two connections.
 
   query(sql)            run a SELECT, return columns + up to MAX_ROWS rows
-  list_tables()         what tables/views exist in our schema
-  describe_table(name)  what columns a table has
-  search(service, ...)  ask a Cortex Search service (semantic search over text)
+  list_tables()         tables and views in the main schema
+  describe_table(name)  a table's columns
+  search(service, ...)  query a Cortex Search service
 
-Two Snowflake accounts, so two connections:
-  main      the public data (SNOWFLAKE_* settings in .env)
-  clinical  clinical trials and PubMed papers (CLINICAL_SNOWFLAKE_* settings)
-A query goes to the clinical account when it names one of its databases.
-Snowflake can't join tables across accounts, so one query can't use both.
+Connections (separate accounts; a query can't join across them):
+  main      public data (SNOWFLAKE_* settings)
+  clinical  clinical trials and PubMed (CLINICAL_SNOWFLAKE_* settings)
+A query goes to clinical when it names one of its databases.
 
-Try it:  uv run python -m data_agent.warehouse
+Run: uv run python -m data_agent.warehouse
 """
 
 import json
@@ -22,18 +21,16 @@ import snowflake.connector
 
 from data_agent import config
 
-# Never pull more than this many rows into Python. A query can match millions
-# of rows; we only need enough to answer a question.
+# Maximum rows fetched per query.
 MAX_ROWS = 200
 
-# The databases in the clinical account. Any other name means the main account.
 CLINICAL_DATABASES = ("CLINICAL_TRIALS_RESEARCH_DATABASE", "PUBMED_BIOMEDICAL_RESEARCH_CORPUS")
-# Each connection's settings in .env start with this.
+# Settings prefix per connection.
 PREFIXES = {"main": "", "clinical": "CLINICAL_"}
 
 
 def connect(connection: str = "main"):
-    """Open a new Snowflake connection using key-pair auth (no password)."""
+    """Open a Snowflake connection with key-pair auth."""
     prefix = PREFIXES[connection] + "SNOWFLAKE_"
     return snowflake.connector.connect(
         account=config.get(prefix + "ACCOUNT"),
@@ -44,8 +41,8 @@ def connect(connection: str = "main"):
         database=config.get(prefix + "DATABASE"),
         schema=config.get(prefix + "SCHEMA"),
         session_parameters={
-            "QUERY_TAG": "data-agent",  # lets you find our queries in Snowflake's query history
-            "STATEMENT_TIMEOUT_IN_SECONDS": 60,  # cancel any query that runs too long
+            "QUERY_TAG": "data-agent",
+            "STATEMENT_TIMEOUT_IN_SECONDS": 60,
         },
         enable_server_session_keep_alive_auto_detection=False,
     )
@@ -69,16 +66,14 @@ def query(
 ) -> dict:
     """Run one SQL statement and return {"columns", "rows", "truncated"}.
 
-    `params` fills %s placeholders in `sql` safely (never paste values into SQL
-    strings yourself; that's how SQL injection happens). `connection`: "main"
-    or "clinical"; by default it is worked out from the SQL (connection_for).
+    `params` binds %s placeholders. `connection`: "main" or "clinical";
+    defaults to connection_for(sql).
     """
-    # A new connection per call: simple and nothing to clean up, at the cost
-    # of about a second to log in each time.
+    # One connection per call.
     with connect(connection or connection_for(sql)) as conn, conn.cursor() as cur:
         cur.execute(sql, params)
         columns = [col[0] for col in cur.description]
-        rows = cur.fetchmany(max_rows + 1)  # fetch one extra to detect "there's more"
+        rows = cur.fetchmany(max_rows + 1)  # one extra row detects truncation
 
     return {
         "columns": columns,
@@ -99,12 +94,12 @@ def list_tables() -> dict:
     )
 
 
-# A plain identifier (letters, digits, _ and $): safe to put into SQL as a name.
+# Safe to interpolate as an identifier.
 IDENTIFIER = re.compile(r"^[A-Z0-9_$]+$")
 
 
 def describe_table(table_name: str) -> dict:
-    """Columns of a table or view: a bare name (in our schema) or DB.SCHEMA.NAME."""
+    """Columns of a table or view: a bare name (in the main schema) or DB.SCHEMA.NAME."""
     parts = [part.strip().strip('"').upper() for part in table_name.split(".")]
     if len(parts) not in (1, 3) or not all(IDENTIFIER.match(part) for part in parts):
         raise ValueError(f"Give a table name like TABLE or DATABASE.SCHEMA.TABLE, not {table_name}")
@@ -130,10 +125,8 @@ def describe_table(table_name: str) -> dict:
 def search(service: str, text: str, columns: list[str], limit: int, filters: dict | None = None):
     """Ask a Cortex Search service; returns its result rows (dicts of `columns`).
 
-    service: its full name, DB.SCHEMA.SERVICE. Cortex Search finds the text
-    chunks closest in meaning to `text` (plus keyword matches), best first.
-    SEARCH_PREVIEW runs it through plain SQL, so it needs nothing more than
-    the connection we already have.
+    service: DB.SCHEMA.SERVICE. Results are best first. Runs through
+    SEARCH_PREVIEW on the existing connection.
     """
     request = {"query": text, "columns": columns, "limit": limit}
     if filters:

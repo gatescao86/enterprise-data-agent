@@ -5,30 +5,20 @@ Each workflow is a skill in a folder of its own, under its industry's folder:
     skills/<industry id>/<skill name>/SKILL.md
 
 A SKILL.md is YAML frontmatter (name, description, title, order, data,
-deliverables, inputs, project_name, prompt, summary, how_it_works, and
-optionally schedule_hint: the
-schedule offered after a run, e.g. {frequency: quarterly, day: 15, time: "08:00"})
-and then the playbook: the steps to follow. `description` is for the agent
-(which skill fits a request); `summary` (one sentence) and `how_it_works`
-({method, steps, limitations}, in plain business language) are what the page
-shows people about the workflow. An input may have options (a dropdown), a default, and
-advanced: true (shown under Advanced settings).
+deliverables, inputs, project_name, prompt, summary, how_it_works, optional
+schedule_hint such as {frequency: quarterly, day: 15, time: "08:00"}) followed
+by the playbook. `description` is for the agent's skill index; `summary` and
+`how_it_works` ({method, steps, limitations}) are shown on the page. An input
+may have options, a default, and advanced: true.
 
-A skill is used two ways:
-- From its card on the workspace page: the user fills in a few inputs (a
-  bank, a state), and starting it creates a project whose instructions are the
-  playbook, plus the first question to ask in it.
-- By the agent, in any chat: the system prompt lists every skill's name and
-  description, and the read_skill tool loads one when a request matches.
+Starting a workflow creates a project whose instructions are the filled
+playbook. In any chat, the agent can load a skill with read_skill.
 
 project_name, prompt and playbook are templates: {name} is replaced by the
 input with that name.
 
-A skill folder may also hold a reference.md: details too long for the
-playbook (which becomes a project's instructions, so it stays short), such as
-methods and SQL. read_skill gives it to the agent after the playbook; it is
-not a template. Other files (an Excel template, ...) are for the skill's code:
-the sandbox sees skills/ read-only at /skills.
+An optional reference.md (not a template) is appended by read_skill. Other
+files are for the skill's code; the sandbox mounts skills/ read-only at /skills.
 """
 
 import string
@@ -39,19 +29,16 @@ import yaml
 
 from data_agent import projects, schedules
 
-# src/data_agent/industries.py -> parents[2] is the repo root.
 INDUSTRIES_FILE = Path(__file__).resolve().parents[2] / "industries.yaml"
 SKILLS_DIR = Path(__file__).resolve().parents[2] / "skills"
 TEMPLATES = ("project_name", "prompt", "playbook")
 MAX_INPUT_LENGTH = 100
-INPUT_TYPES = ("text", "file")  # file: the page uploads it to the project; the value is its name
+INPUT_TYPES = ("text", "file")  # file: uploaded to the project by the page; the value is its name
 NOT_GIVEN = "(not given)"
-# A workflow's suggested schedule, unless its schedule_hint says otherwise.
 DEFAULT_SCHEDULE_HINT = {"frequency": "weekly", "weekday": 0, "time": "09:00"}
-MAX_PLAYBOOK_LENGTH = 3000  # project instructions can be edited up to 4,000 characters
+MAX_PLAYBOOK_LENGTH = 3000  # the project instructions limit
 
-# Added to every workflow's playbook (the project's instructions): how a run
-# ends, the same for all of them. The page shows the files as the deliverables.
+# Appended to every workflow's playbook.
 WORKFLOW_RULES = (
     "Your final chat answer is short: 3-5 bullets, one sentence each (under 25 words), "
     "each a key finding with its number. Add nothing else, except one short clause on a "
@@ -65,7 +52,7 @@ WORKFLOW_RULES = (
 
 def load(path: Path = INDUSTRIES_FILE, skills_dir: Path = SKILLS_DIR) -> list[dict]:
     """The industries, each with its skills as `workflows`, in their `order`.
-    Checked here: a mistake in a file stops the server at startup."""
+    Raises ValueError on an invalid file."""
     industries = yaml.safe_load(path.read_text())
     ids = {industry["id"] for industry in industries}
     for folder in sorted(p for p in skills_dir.glob("*") if p.is_dir()):
@@ -133,7 +120,6 @@ def check(industries: list[dict]) -> None:
                 isinstance(d, str) for d in deliverables
             ):
                 raise ValueError(f"workflow {where} deliverables must be a list of names")
-            # How often to suggest running it again (the offer after a run).
             hint = workflow.setdefault("schedule_hint", DEFAULT_SCHEDULE_HINT)
             try:
                 hint = schedules.check(timezone="UTC", **hint)
@@ -144,7 +130,7 @@ def check(industries: list[dict]) -> None:
                 used = {name for _, name, _, _ in string.Formatter().parse(workflow[key]) if name}
                 if used - declared:
                     raise ValueError(f"workflow {where} {key} uses undeclared {used - declared}")
-    # The agent asks for a skill by name alone: names are unique across industries.
+    # Skill names must be unique across industries (read_skill takes a name only).
     names = [w["id"] for industry in industries for w in industry["workflows"]]
     if len(names) != len(set(names)):
         raise ValueError(f"duplicate skill name in {names}")
@@ -166,7 +152,7 @@ def check_how_it_works(where: str, how: object) -> None:
 
 def check_input(where: str, item: dict) -> None:
     """An input's optional settings. Options and a default are kept as text
-    (YAML reads `12` as a number), since that is what the form sends."""
+    (YAML reads `12` as a number), matching what the form sends."""
     name = item["name"]
     if item.get("type", "text") not in INPUT_TYPES:
         raise ValueError(f"workflow {where} input {name} has an unknown type")
@@ -194,7 +180,7 @@ def fill(workflow: dict, inputs: dict[str, str]) -> dict[str, str]:
     """The workflow's templates with the inputs filled in.
 
     Raises ValueError if a required input is missing. Blank optional inputs
-    become "(not given)": each playbook says what to do then.
+    become "(not given)".
     """
     values = {}
     for item in workflow["inputs"]:
@@ -214,7 +200,6 @@ def start(
 
     Makes a project whose instructions are the filled playbook, or, given
     project_id (a rerun, a scheduled run), refills that project's instructions.
-    Shared by the Run button, schedules and the agent's manage_schedule tool.
 
     LookupError: no such workflow or project. ValueError: a required input is
     missing, or the project belongs to another industry.
@@ -256,8 +241,7 @@ def skill_index(industries: list[dict]) -> str:
 
 
 def skill_text(industry: dict, skill: dict) -> str:
-    """A skill as the read_skill tool gives it to the agent: the playbook,
-    with its inputs explained (outside a workflow they are not filled in)."""
+    """A skill as read_skill returns it: the unfilled playbook with its inputs described."""
     inputs = ", ".join(
         f"{{{item['name']}}} = {item['label']}{'' if item.get('required') else ' (optional)'}"
         for item in skill["inputs"]
@@ -268,7 +252,7 @@ def skill_text(industry: dict, skill: dict) -> str:
         "In the steps, each {name} stands for that input: take it from the user's request. "
         f'An optional input the user did not give counts as "{NOT_GIVEN}". If a required '
         "one is missing, ask for it before starting.\n\n"
-        # A literal brace is written {{ or }} in a template: show it as one.
+        # {{ and }} are literal braces in templates.
         + skill["playbook"].replace("{{", "{").replace("}}", "}")
         + (f"\n\n# Reference\n\n{skill['reference']}" if skill.get("reference") else "")
     )
@@ -276,5 +260,5 @@ def skill_text(industry: dict, skill: dict) -> str:
 
 @cache
 def cached() -> list[dict]:
-    """The industries and skills, read once (for the agent's prompt and tools)."""
+    """The industries and skills, loaded at import."""
     return load()

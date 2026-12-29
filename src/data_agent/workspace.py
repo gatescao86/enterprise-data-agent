@@ -5,11 +5,8 @@
       outputs/   charts, reports and CSVs for the user (the artifacts)
       uploads/   files the user uploaded (PDF, CSV, Excel); read-only in the sandbox
 
-SQL runs here on the host and writes into data/. Python runs in a Docker
-container that sees ONLY this folder, mounted at /workspace.
-
-Every function takes the folder (`work`) as an argument instead of using a
-global, so two conversations (e.g. two browser tabs) never share files.
+SQL runs on the host and writes into data/. Python runs in a container that
+mounts only this folder, at /workspace.
 """
 
 import re
@@ -21,15 +18,13 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2] / "workspace"
 
-# Lowercase letters, digits and underscores only: no "/" or "..", so a dataset
-# name can never point outside data/ (a "path traversal" attack).
+# Confines dataset names to data/.
 DATASET_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
-# Uploaded file names: no "/" or "\\", and no leading dot (hidden files).
-# The browser replaces any other character with "_" before uploading.
+# Uploaded file names: no "/" or "\\", no leading dot.
 UPLOAD_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,99}$")
 UPLOAD_TYPES = {".pdf", ".csv", ".xlsx", ".xls"}
-# What can be saved to a project from a chat's outputs/: documents, charts, reports.
+# Extensions that can be saved from outputs/ to a project.
 PROJECT_TYPES = UPLOAD_TYPES | {
     ".png",
     ".jpg",
@@ -59,23 +54,16 @@ def valid_upload_name(name: str) -> bool:
 def safe_file(folder: Path, path: str) -> Path | None:
     """The file at folder/<path>, or None if it is missing or not allowed.
 
-    Two attacks to stop:
-    - "../" in the path (outputs/../../.env), or an absolute path.
-    - A symlink. The sandbox can create outputs/chart.png -> /Users/you/.env.
-      Inside the container that link points nowhere, but this server runs on
-      the host, where following it would read your real file.
-
-    One rule covers both: the path must already be in its final form.
-    resolve() removes ".." and follows every symlink; if that changes the
-    path at all, something is being redirected, so we refuse.
+    Security: rejects "..", absolute paths and symlinks (the sandbox can plant
+    a link to a host file). The path must equal its resolve().
     """
-    if "\0" in path:  # a null byte makes the OS calls below crash
+    if "\0" in path:  # a null byte raises in the OS calls below
         return None
     folder = folder.resolve()
     candidate = folder / path
     if not candidate.is_relative_to(folder) or candidate.resolve() != candidate:
         return None
-    if not candidate.is_file():  # missing, or a folder
+    if not candidate.is_file():
         return None
     return candidate
 
@@ -93,8 +81,8 @@ def save_dataset(work: Path, name: str, result: dict) -> str:
     df = pd.DataFrame(result["rows"], columns=result["columns"])
     for col in df.columns:
         first = df[col].dropna().iloc[0] if df[col].notna().any() else None
-        # Snowflake gives NUMBER(p, s>0) as Decimal and DATE as datetime.date.
-        # Both arrive as slow "object" columns that break math; convert them.
+        # Snowflake returns NUMBER(p, s>0) as Decimal and DATE as datetime.date
+        # (object columns); convert them.
         if isinstance(first, Decimal):
             df[col] = df[col].astype(float)
         elif isinstance(first, date):

@@ -1,21 +1,7 @@
-"""The agent loop: let Claude call tools until it has an answer.
+"""The agent loop: Claude calls tools until stop_reason is no longer "tool_use".
 
-    ┌──────────────────────────────────────────────┐
-    │ send history + tool definitions to Claude    │◄──────┐
-    └──────────────────────┬───────────────────────┘       │
-                           │                               │
-             stop_reason == "tool_use"?                    │
-               │ no                 │ yes                  │
-               ▼                    ▼                      │
-         yield the answer     run each requested tool,     │
-                              append the results ──────────┘
-
-That's the whole idea of an "agent": a model in a loop with tools,
-where the model (not our code) decides what to do next.
-
-The loop never prints. It YIELDS events (text as Claude writes it, tool
-started, tool finished, answer, error) and lets the caller decide how to show
-them: the CLI prints them, the web server streams them to the browser.
+run_turn yields events (text deltas, tool start/end, answer, error); callers
+render them (the CLI prints, the server streams SSE).
 """
 
 import time
@@ -25,10 +11,9 @@ from pathlib import Path
 from data_agent import industries, llm, projects, semantic, tools, workspace
 from data_agent.conversations import Conversation
 
-# The system prompt holds what every request needs. How-tos needed only for
-# some tasks (charts and maps) are guides the agent reads with read_guide;
-# domain knowledge is in semantic/ (load_domain) and workflow methods in
-# skills/ (read_skill). Keep it unchanged between requests: it is cached.
+# Task-specific material loads on demand: guides (read_guide), domains
+# (load_domain), skills (read_skill). Must stay byte-identical across requests
+# for prompt caching.
 INSTRUCTIONS = """You are a data analyst with read-only access to Snowflake data, and to
 clinical trials and biomedical papers you can search by meaning.
 
@@ -68,9 +53,7 @@ Before your first chart or map in a chat, call read_guide("visualization") and f
 # Showing progress
 - For a task that will take more than about 2 tool calls, call plan_steps in the same
   response as your first real tool call: 3 to 7 short steps in the user's business terms,
-  the last one being the written answer. The first step is about the question itself
-  (e.g. 'Find the largest Florida banks'), never about loading definitions, models or
-  guides. If the project instructions give a numbered playbook, base the steps on it,
+  the last one being the written answer. If the project instructions give a numbered playbook, base the steps on it,
   condensed into short labels.
 - Give every later tool call the `step` it belongs to, so the user sees steps get checked
   off. If the work changes, call plan_steps again with the new list.
@@ -88,22 +71,18 @@ plan_steps on them. When the project instructions already hold the same playbook
 chat was started from that skill), call read_skill only if the playbook says to: some
 skills keep their method and SQL in a reference that only read_skill gives."""
 
-# The indexes are short (one line per skill, per domain); the full skill or
-# model loads on demand, with read_skill or load_domain.
 SYSTEM_PROMPT = (
     f"{INSTRUCTIONS}\n\n{SKILLS}\n\n{industries.skill_index(industries.cached())}"
     f"\n\n# Data domains\n{semantic.domain_index()}"
 )
 
-# A project's file list goes into every request: keep it bounded.
 MAX_LISTED_FILES = 50
 
 
 def system_prompt(conversation: Conversation) -> str:
     """The system prompt for this chat: the usual one, plus its project, if any.
 
-    Built again for every request, so files saved a moment ago (even by this
-    turn) are already listed.
+    Rebuilt per request: lists files saved earlier in the same turn.
     """
     project = projects.get(conversation.project_id) if conversation.project_id else None
     sections = [SYSTEM_PROMPT]
@@ -135,8 +114,7 @@ def project_section(project: projects.Project, conversation_id: str) -> str:
     if project.instructions.strip():
         lines += ["", "The user's instructions for this project:", project.instructions.strip()]
 
-    # Two groups, because they mean different things: the user's own source
-    # documents, and results made earlier (by you, or saved by the user).
+    # Listed in two groups: the user's source documents and saved results.
     files = projects.list_files(project.id)
     uploads = [f for f in files if f["kind"] == "upload"]
     artifacts = [f for f in files if f["kind"] == "artifact"]
@@ -180,12 +158,10 @@ def readable_size(size: int) -> str:
     return f"{size / 1_000_000:.1f} MB" if size >= 1_000_000 else f"{max(size // 1000, 1)} KB"
 
 
-# Safety net: never loop forever if the model keeps calling tools.
-# Exploring a database and then making a chart can take ~13 rounds.
+# Upper bound on tool rounds per turn.
 MAX_STEPS = 20
 
-# Sent with the last tool results when the steps run out, so Claude answers
-# from what it has instead of the turn ending with no answer.
+# Appended to the last tool results when MAX_STEPS is reached.
 STEP_LIMIT_NOTE = (
     "You have reached the step limit for this question: no more tool calls. "
     "Answer now from the results you have. Say clearly what is finished, which "
@@ -201,11 +177,10 @@ def run_turn(
 ) -> Iterator[dict]:
     """Answer one question, yielding events as the work happens.
 
-    `files`: names of files in uploads/ that the user attached to this question.
-    `document`: the path of the document open in the side pane, if any
-    (e.g. outputs/report.md), so "this document" means something.
+    `files`: names in uploads/ attached to this question.
+    `document`: path of the document open in the side pane (e.g. outputs/report.md).
 
-    Events are plain dicts, so any interface can show them:
+    Events:
       {"type": "text_delta", "text"}   a piece of Claude's text, as it is written
       {"type": "tool_start", "id", "name", "input"}
       {"type": "tool_end",   "id", "name", "ok", "output", "artifacts"}
@@ -213,9 +188,8 @@ def run_turn(
                                        as text_deltas, except the fallback stop message)
       {"type": "error",      "message"}
 
-    If anything fails part-way, the whole turn is removed from the history,
-    so it never ends with a tool request that has no result (the API would
-    reject the next call).
+    On failure or GeneratorExit the whole turn is removed from the history:
+    the history must not end with an unanswered tool_use.
     """
     history = conversation.history
     start = len(history)
@@ -229,11 +203,9 @@ def run_turn(
         history.append({"role": "user", "content": content})
         yield from agent_loop(conversation)
     except GeneratorExit:
-        # The caller stopped listening (e.g. the browser disconnected).
         del history[start:]
         raise
     except Exception as e:
-        # Usually an API error (network, rate limit, overloaded).
         del history[start:]
         yield {"type": "error", "message": f"{type(e).__name__}: {e}"}
 
@@ -241,11 +213,9 @@ def run_turn(
 def user_content(work: Path, question: str, files: list[str]) -> str | list[dict]:
     """The question, plus the files the user attached to it.
 
-    Claude gets every file's path, so its code can open it. A PDF of up to
-    tools.MAX_PDF_PAGES pages is also sent whole as a "document" block: Claude
-    reads PDFs natively (text, tables and pictures of the pages), which beats
-    extracting the text ourselves. A longer one is only listed with its page
-    count, and Claude opens the pages it needs with read_document.
+    Every file is listed by path. A PDF of up to tools.MAX_PDF_PAGES pages is
+    also attached as a "document" block; longer PDFs are listed with their page
+    count for read_document.
     """
     if not files:
         return question
@@ -271,23 +241,19 @@ def user_content(work: Path, question: str, files: list[str]) -> str | list[dict
 def agent_loop(conversation: Conversation) -> Iterator[dict]:
     history = conversation.history
     for _ in range(MAX_STEPS):
-        # Passes Claude's text on as it streams, then gets the full message.
         response = yield from llm.stream(
             history, system_prompt(conversation), tools.definitions_for(conversation)
         )
-        # Stored as plain dicts, not SDK objects, so the history can be saved
-        # as JSON. The API accepts them back exactly like the objects.
+        # Stored as plain dicts for JSON persistence.
         content = [block.model_dump(exclude_none=True) for block in response.content]
         history.append({"role": "assistant", "content": content})
 
         if response.stop_reason != "tool_use":
-            # Claude is done: it answered (or ran out of tokens, or declined).
             text = "".join(block.text for block in response.content if block.type == "text")
             yield {"type": "answer", "text": text}
             return
 
-        # Claude asked for one or more tools. Run them all, and send every
-        # result back together in ONE user message.
+        # All tool results go back in a single user message.
         results = []
         for block in response.content:
             if block.type != "tool_use":
@@ -306,9 +272,7 @@ def agent_loop(conversation: Conversation) -> Iterator[dict]:
             results.append(result)
         history.append({"role": "user", "content": results})
 
-    # Out of steps. The last message holds tool results; add a note to it and
-    # ask once more with tools switched off, so the work done so far still
-    # gets an answer (and Claude knows, in later turns, why it stopped).
+    # Out of steps: one final request with tools disabled.
     history[-1]["content"].append({"type": "text", "text": STEP_LIMIT_NOTE})
     response = yield from llm.stream(
         history,
@@ -324,25 +288,23 @@ def agent_loop(conversation: Conversation) -> Iterator[dict]:
 
 
 def run_tool_call(block, conversation: Conversation) -> tuple[dict, str]:
-    """Run one tool_use block. Returns the tool_result block for Claude, and a
-    short text of the outcome for the user's screen."""
+    """Run one tool_use block. Returns (tool_result block, short display text)."""
     try:
         output = tools.run(block.name, block.input, conversation)
         is_error = False
     except Exception as e:
-        # Don't crash: tell Claude what went wrong so it can fix its request.
+        # Errors are returned to Claude as is_error results.
         output = f"Error: {e}"
         is_error = True
     if isinstance(output, list):
-        # Content blocks (a PDF, an image) go to Claude as they are; the screen
-        # only gets their text, not megabytes of base64.
+        # Content blocks (PDF, image) go to Claude; the display text omits base64 data.
         content = output
         summary = " ".join(b["text"] for b in output if b.get("type") == "text")
     else:
         content = summary = str(output)
     result = {
         "type": "tool_result",
-        "tool_use_id": block.id,  # links this result to the request it answers
+        "tool_use_id": block.id,
         "content": content,
         "is_error": is_error,
     }

@@ -75,7 +75,7 @@ def test_the_real_file_loads():
     assert inputs["quarters"]["default"] == "12" and inputs["quarters"]["advanced"]
     assert industries.find(loaded, "healthcare-life-sciences", "research-review")
     funds = industries.find(loaded, "asset-wealth-management", "fund-ownership-analysis")
-    assert "asof_panel" in funds["reference"]  # the method and SQL ride along
+    assert "asof_panel" in funds["reference"]  # reference.md is appended
     flows = [flow for industry in loaded for flow in industry["workflows"]]
     for flow in flows:  # every template fills in with sample values
         values = {item["name"]: "Sample" for item in flow["inputs"]}
@@ -223,7 +223,7 @@ def test_a_skills_reference_file_is_read_after_the_playbook(tmp_path):
     assert flow["reference"] == "## Method\nUse {braces} as is."
     text = industries.skill_text(loaded, flow)
     assert text.index("2. Scope") < text.index("# Reference\n\n## Method\nUse {braces} as is.")
-    # Not part of the playbook: the project instructions stay short.
+    # reference.md is not part of the playbook.
     assert "Method" not in industries.fill(flow, {"bank": "X"})["playbook"]
 
 

@@ -98,14 +98,13 @@ def test_bad_message_is_422(client, body):
 def test_real_disconnect_stops_the_turn_and_frees_the_lock(client, monkeypatch):
     """Play a disconnect through the ASGI protocol, the way uvicorn does.
 
-    Starlette stops reading when the client leaves, but doesn't close our
-    generator itself; ClosingStreamingResponse must, or the lock stays held.
+    ClosingStreamingResponse must close the generator to release the lock.
     """
     closed = []
 
     def endless_turn(conversation, text, files, document=None):
         try:
-            while True:  # an agent that would never finish on its own
+            while True:  # runs until closed
                 time.sleep(0.01)
                 yield {"type": "text_delta", "text": "."}
         finally:
@@ -197,7 +196,7 @@ def test_failed_turn_keeps_its_error_in_the_transcript(client, monkeypatch):
 
 
 def test_disconnect_mid_turn_is_recorded_as_stopped(client, fake_agent):
-    """If the browser leaves, the replay must not show a tool running forever."""
+    """A disconnect is recorded in the transcript."""
     conversation_id = new_conversation(client)
     conversation = server.CONVERSATIONS[conversation_id]
 
@@ -215,8 +214,8 @@ def test_conversations_survive_a_restart(client, fake_agent):
     conversation_id = new_conversation(client)
     client.post(f"/api/conversations/{conversation_id}/messages", json={"text": "hi"})
 
-    server.CONVERSATIONS.clear()  # the server stops: memory is gone
-    with TestClient(server.app) as restarted:  # `with` runs the startup code
+    server.CONVERSATIONS.clear()  # simulates a restart
+    with TestClient(server.app) as restarted:  # `with` runs the lifespan startup
         assert restarted.get("/api/conversations").json() == [
             {"id": conversation_id, "title": "hi", "project_id": None, "industry": "banking"}
         ]
@@ -326,7 +325,7 @@ def test_files_in_subfolders_are_served(client, outputs):
     [
         "missing.png",
         "",  # the outputs folder itself
-        "%2e%2e/data/secret.parquet",  # ../data: datasets are never served
+        "%2e%2e/data/secret.parquet",  # ../data: datasets are not served
         "%2e%2e/%2e%2e/%2e%2e/secret.txt",  # ../../..: outside the workspace
         "charts/%2e%2e/%2e%2e/data/secret.parquet",
         "%2Fetc%2Fpasswd",  # an absolute path
@@ -345,7 +344,7 @@ def test_paths_outside_outputs_are_refused(client, outputs, tmp_path, path):
 
 
 def test_symlink_to_a_host_file_is_refused(client, outputs, tmp_path):
-    """The sandbox can create a link that points at a file on the host."""
+    """A sandbox-planted symlink to a host file is refused."""
     conversation_id, folder = outputs
     secret = tmp_path / "secret.txt"
     secret.write_text("host secret")
@@ -367,7 +366,7 @@ def test_symlinked_folder_is_refused(client, outputs, tmp_path):
 
 
 def test_symlink_inside_outputs_is_refused_too(client, outputs):
-    """Simplest rule: no symlinks at all, even harmless-looking ones."""
+    """Symlinks are refused even when they point inside the workspace."""
     conversation_id, folder = outputs
     (folder / "real.png").write_bytes(b"png")
     (folder / "link.png").symlink_to(folder / "real.png")
@@ -505,7 +504,6 @@ def test_create_list_and_open_a_project(client, tmp_path):
 
 
 def test_a_chat_or_project_needs_an_industry(client):
-    # Each is listed in its industry only, so it must have one.
     assert client.post("/api/conversations").status_code == 422
     assert client.post("/api/conversations", json={}).status_code == 422
     assert client.post("/api/conversations", json={"industry": "nope"}).status_code == 422
@@ -552,7 +550,7 @@ def test_chats_started_in_a_project_are_listed_there(client, fake_agent):
 def test_project_chats_are_ordered_by_last_activity(client, fake_agent, monkeypatch):
     project_id = new_project(client)
     clock = iter([100.0, 200.0, 300.0])
-    # Only the server's clock: the global one also times new chats' "created".
+    # Patches only server.time; conversations use the global clock.
     monkeypatch.setattr(server, "time", SimpleNamespace(time=lambda: next(clock)))
     older = client.post("/api/conversations", json={"project_id": project_id}).json()["id"]
     newer = client.post("/api/conversations", json={"project_id": project_id}).json()["id"]
@@ -614,8 +612,7 @@ def test_project_file_paths_cannot_leave_the_folder(client, tmp_path):
     project_id = new_project(client)
     secret = tmp_path / "secret.csv"
     secret.write_text("secret")
-    # (A bare ".." may be collapsed by the client into another route: what
-    # matters is that the secret is never sent or deleted.)
+    # (The client may normalize a bare ".." into another route.)
     for name in ["..%2F..%2F..%2Fsecret.csv", "..%2Fsecret.csv", "..", "%2E%2E"]:
         assert "secret" not in client.get(project_file_url(project_id, name)).text
         client.delete(project_file_url(project_id, name))
@@ -702,7 +699,7 @@ def test_industries_are_listed(client):
     assert "branch-network-review" in [w["id"] for w in industries[1]["workflows"]]
     [funds] = industries[0]["workflows"]
     assert funds["id"] == "fund-ownership-analysis"
-    # A skill's reference.md is for the agent only: not sent to the browser.
+    # reference.md is not sent to the browser.
     assert all("reference" not in w for i in industries for w in i["workflows"])
 
 
@@ -830,7 +827,7 @@ def test_download_and_delete_chat_files(client, tmp_path):
     assert client.delete(f"{base}/files/outputs/chart.png").status_code == 200
     assert not (tmp_path / conversation_id / "outputs" / "chart.png").exists()
     assert client.delete(f"{base}/files/outputs/chart.png").status_code == 404
-    # Only uploads/ and outputs/, never anything above them.
+    # Only uploads/ and outputs/.
     (tmp_path / conversation_id / "data" / "x.parquet").write_bytes(b"x")
     assert client.delete(f"{base}/files/data/x.parquet").status_code == 404
     assert client.delete(f"{base}/files/outputs/../data/x.parquet").status_code == 404
@@ -1094,3 +1091,75 @@ def test_the_tick_endpoint_needs_its_token(client, monkeypatch, fake_agent):
     right = {"Authorization": "Bearer s3cret"}
     assert client.post("/api/schedules/tick", headers=right).json() == {"ran": 1}
     assert client.post("/api/schedules/tick", headers=right).json() == {"ran": 0}
+
+
+# ---- Managing chats and projects from the sidebar ---------------------------------
+
+
+def test_rename_a_chat_and_restore_its_title(client, fake_agent):
+    conversation_id = new_conversation(client)
+    client.post(f"/api/conversations/{conversation_id}/messages", json={"text": "hello there"})
+    url = f"/api/conversations/{conversation_id}"
+
+    assert client.patch(url, json={"title": "  Deposit notes "}).json() == {
+        "title": "Deposit notes"
+    }
+    assert client.get(url).json()["title"] == "Deposit notes"
+    # persisted
+    assert conversations.load_all()[0].title == "Deposit notes"
+
+    assert client.patch(url, json={"title": ""}).json() == {"title": "hello there"}
+    assert client.patch("/api/conversations/nope", json={"title": "x"}).status_code == 404
+
+
+def test_delete_a_chat(client, fake_agent, tmp_path):
+    conversation_id = new_conversation(client)
+    client.post(f"/api/conversations/{conversation_id}/messages", json={"text": "hi"})
+
+    assert client.delete(f"/api/conversations/{conversation_id}").status_code == 200
+    assert client.get(f"/api/conversations/{conversation_id}").status_code == 404
+    assert client.get("/api/conversations").json() == []
+    assert conversations.load_all() == []
+    assert not (tmp_path / conversation_id).exists()
+    assert client.delete(f"/api/conversations/{conversation_id}").status_code == 404
+
+
+def test_a_running_chat_cannot_be_deleted(client):
+    conversation_id = new_conversation(client)
+    server.CONVERSATIONS[conversation_id].lock.acquire()
+    assert client.delete(f"/api/conversations/{conversation_id}").status_code == 409
+    assert conversation_id in server.CONVERSATIONS
+
+
+def test_create_a_project_with_instructions(client):
+    body = {"name": "Q3 review", "industry": "banking", "instructions": " Use thousands. "}
+    project_id = client.post("/api/projects", json=body).json()["id"]
+    assert client.get(f"/api/projects/{project_id}").json()["instructions"] == "Use thousands."
+
+
+def test_delete_a_project_with_its_chats_files_and_schedules(client, fake_agent, tmp_path):
+    schedule = client.post("/api/schedules", json=GEORGIA).json()
+    project_id = schedule["project_id"]
+    chat = client.post("/api/conversations", json={"project_id": project_id}).json()["id"]
+    client.put(project_file_url(project_id, "notes.csv"), content=b"a,b\n1,2\n")
+    other = new_conversation(client)
+
+    assert client.delete(f"/api/projects/{project_id}").status_code == 200
+    assert client.get(f"/api/projects/{project_id}").status_code == 404
+    assert [c["id"] for c in client.get("/api/conversations").json()] == [other]
+    assert not (tmp_path / chat).exists()
+    assert not (tmp_path / "projects" / project_id).exists()
+    assert client.get("/api/schedules").json() == []
+    assert client.delete(f"/api/projects/{project_id}").status_code == 404
+
+
+def test_a_project_with_a_running_chat_cannot_be_deleted(client):
+    project_id = new_project(client)
+    idle = client.post("/api/conversations", json={"project_id": project_id}).json()["id"]
+    busy = client.post("/api/conversations", json={"project_id": project_id}).json()["id"]
+    server.CONVERSATIONS[busy].lock.acquire()
+
+    assert client.delete(f"/api/projects/{project_id}").status_code == 409
+    assert client.get(f"/api/projects/{project_id}").status_code == 200
+    # locks taken before the refusal are released
+    assert not server.CONVERSATIONS[idle].lock.locked()

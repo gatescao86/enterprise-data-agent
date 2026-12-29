@@ -57,7 +57,7 @@ def test_read_excel_shows_formulas_and_every_sheet(conversation, book_path):
     data = sheets.read(file_of(conversation, book_path))
     q1, notes = data["sheets"]
     assert q1["name"] == "Q1" and notes["rows"] == [["keep me"]]
-    # Never computed by Excel, so no cached value: the formula is shown.
+    # No cached value (not yet computed by Excel): the formula is shown.
     assert q1["rows"][3] == ["", "=SUM(B2:B3)"]
     assert q1["formulas"] == [[4, 2, "=SUM(B2:B3)"]]
 
@@ -152,7 +152,7 @@ def test_typed_values():
     assert sheets.typed("12") == 12
     assert sheets.typed("-3.5") == -3.5
     assert sheets.typed("1e3") == 1000.0
-    assert sheets.typed("007") == "007"  # a ZIP code, not a number
+    assert sheets.typed("007") == "007"  # a ZIP code stays text
     assert sheets.typed("0.25") == 0.25
     assert sheets.typed("12 banks") == "12 banks"
     assert sheets.typed("") is None

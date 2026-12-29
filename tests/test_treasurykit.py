@@ -1,7 +1,6 @@
 """Tests for sandbox/treasurykit.py: the Call Report vs H.8 benchmark rules.
 
-Plain pandas + openpyxl (the same versions as the sandbox image), tested on
-the host with small made-up frames.
+Runs on the host (same pandas and openpyxl versions as the sandbox image).
 """
 
 import sys
@@ -74,7 +73,7 @@ def test_align_takes_the_last_wednesday_within_six_days():
     levels = tk.h8_levels(h8_rows(), "SM")
     out = tk.align(levels, ["2026-06-30", "2026-06-24", "2026-07-05"])
     assert list(out["h8_date"]) == [pd.Timestamp("2026-06-24")] * 2 + [pd.Timestamp("2026-07-01")]
-    # No week within 6 days: an empty row, not an older week.
+    # No week within 6 days: an empty row.
     old = levels[levels.index <= "2026-06-10"]
     assert pd.isna(tk.align(old, ["2026-06-30"])["h8_date"].iat[0])
 
@@ -160,7 +159,7 @@ def test_structure_changes_are_flagged_not_adjusted():
     yoy = rows_for(r, "YoY growth", "Total assets")
     assert any("Acquired Bank" in n for n in yoy.loc[pd.Timestamp("2026-03-31"), "notes"])
     assert not any("Acquired Bank" in n for n in yoy.loc[pd.Timestamp("2026-06-30"), "notes"])
-    # The bank's values are never changed.
+    # The bank's values are unchanged.
     assert r["frames"]["bank"].at[q[-2], "total_assets"] == pytest.approx(1000 * 1.02**15 * 1.2)
 
 
@@ -250,7 +249,7 @@ def test_internal_weekly_data_is_compared_week_for_week():
     assert row["Internal"] == pytest.approx(1.002**13 - 1)
     assert row["Benchmark"] == pytest.approx(1.001**13 - 1)
     assert row["H.8 date"] == row["Date"]  # data on Wednesdays: the same week
-    assert not row["Significant"]  # 13 weeks: shown, not assessed
+    assert not row["Significant"]  # 13 weeks: shown without assessment
     year = t[(t["Measure"] == "52-week growth") & (t["Metric"] == "Total deposits")].iloc[-1]
     assert year["Significant"] == (abs(year["Gap"]) >= tk.GROWTH_THRESHOLD)
     assert list(r["tables"]["Mapping"].columns) == tk.SHEETS["Mapping"]

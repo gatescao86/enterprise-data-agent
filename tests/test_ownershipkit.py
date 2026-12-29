@@ -1,8 +1,6 @@
 """Tests for sandbox/ownershipkit.py: the N-PORT fund ownership rules.
 
-The module runs inside the sandbox image, but it is plain pandas + openpyxl
-(the same versions as here), so the rules are tested on the host with small
-hand-made frames.
+Runs on the host (same pandas and openpyxl versions as the sandbox image).
 """
 
 import sys
@@ -154,7 +152,7 @@ def test_changes_need_a_later_filing_to_be_an_exit():
             filing("b2", "S2", "2026-03-31"),
             filing("c1", "S3", "2025-12-31"),
             filing("c2", "S3", "2026-03-31"),
-            filing("d1", "S4", "2025-12-31"),  # never filed again: stopped reporting
+            filing("d1", "S4", "2025-12-31"),  # no later filing: stopped reporting
         ]
     )
     lines = pd.DataFrame(
@@ -173,7 +171,7 @@ def test_changes_need_a_later_filing_to_be_an_exit():
     # S4 last reported 2025-12: by 2026-05 that is out of the 3-month window.
     stopped = ok.stopped_reporting(positions, "2026-05")
     assert stopped["series_id"].tolist() == ["S4"]
-    # Within the window it is simply not stopped yet.
+    # Within the window it has not stopped.
     assert ok.stopped_reporting(positions, "2026-02").empty
 
 
@@ -209,12 +207,12 @@ def test_unit_check_uses_the_days_range_and_flags_1000x():
     filings = pd.DataFrame(
         [filing(a, s, "2026-04-30") for a, s in [("a1", "S1"), ("a2", "S2"), ("a3", "S3")]]
     )
-    # The day's range is 98-102 (close 100). An after-hours close would not matter.
+    # The day's range is 98-102 (close 100).
     lines = pd.DataFrame(
         [
             line("a1", 1000, value=1000 * 99),  # inside the range
             line("a2", 1000, value=1000 * 0.1),  # a thousands slip
-            line("a3", 1000, value=1000 * 130),  # off, not 1000x
+            line("a3", 1000, value=1000 * 130),  # an outlier, short of 1000x
         ]
     )
     units = ok.unit_check(lines, ok.pick_filings(filings), prices())

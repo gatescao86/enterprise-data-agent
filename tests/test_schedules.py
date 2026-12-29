@@ -62,8 +62,8 @@ def test_next_run(setting, now, expected):
 
 
 def test_nine_stays_nine_across_daylight_saving():
-    # New York's clocks go forward at 2:00 on 2026-03-08: 9:00 is 14:00 UTC
-    # the day before and 13:00 UTC that day. The local time must not move.
+    # DST starts in New York on 2026-03-08: 9:00 is 14:00 UTC the day before and
+    # 13:00 UTC that day.
     before = schedules.next_run(repeat("daily"), at("2026-03-06 10:00"))
     after = schedules.next_run(repeat("daily"), before)
     assert (shown(before), shown(after)) == ("2026-03-07 09:00", "2026-03-08 09:00")
@@ -174,7 +174,7 @@ def test_a_due_schedule_is_claimed_once_and_moves_on():
     assert not schedules.claim(due, now)  # another server, same moment: no
     claimed = schedules.get(schedule.id)
     assert claimed.last_status == "running" and claimed.last_run == now
-    assert claimed.next_run > now  # the next time, not every missed one
+    assert claimed.next_run > now  # missed runs collapse into one
     assert schedules.due(now) == []  # running: not due again
 
     schedules.finish(schedule.id, "ok", "chat1")

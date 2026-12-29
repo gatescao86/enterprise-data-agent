@@ -47,7 +47,7 @@ def test_a_stale_save_is_refused(conversation, memo):
     "path",
     [
         "outputs/data.csv",  # not a document
-        "uploads/memo.md",  # uploads are the user's originals, read-only
+        "uploads/memo.md",  # uploads are read-only
         "outputs/../../memo.md",
         "/etc/passwd.md",
         "outputs/missing.md",

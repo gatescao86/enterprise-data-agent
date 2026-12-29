@@ -56,7 +56,7 @@ def test_run_sql_save_as_returns_summary_not_rows(monkeypatch, work):
     )
     output = tools.run_sql("SELECT a, b FROM t", save_as="numbers", work=work)
     assert "Saved 1000 rows" in output
-    assert len(output.splitlines()) < 12  # a preview, not 1000 rows
+    assert len(output.splitlines()) < 12  # a preview of the rows
 
 
 def test_run_sql_checks_name_before_querying(monkeypatch, work):

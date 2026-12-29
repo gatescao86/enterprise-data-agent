@@ -1,4 +1,4 @@
-"""Shared test fixtures. pytest loads this file automatically."""
+"""Shared test fixtures."""
 
 import pytest
 
@@ -8,7 +8,7 @@ from data_agent.conversations import Conversation
 
 @pytest.fixture
 def work(tmp_path, monkeypatch):
-    """A fresh workspace folder inside pytest's temp dir (never the real one)."""
+    """A fresh workspace root in pytest's temp dir."""
     monkeypatch.setattr(workspace, "ROOT", tmp_path)
     return workspace.create("test-conversation")
 

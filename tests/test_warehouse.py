@@ -74,8 +74,8 @@ def test_describe_table_passes_name_as_parameter(monkeypatch):
     conn = use_fake_snowflake(monkeypatch)
     warehouse.describe_table("orders")
     sql, params = conn.cur.executed
-    assert params == ("ORDERS",)  # bound safely, and upper-cased like Snowflake stores it
-    assert "%s" in sql  # a placeholder, not the name pasted into the SQL
+    assert params == ("ORDERS",)  # bound, upper-cased as Snowflake stores it
+    assert "%s" in sql  # a placeholder
 
 
 def test_queries_go_to_the_account_that_has_the_database(monkeypatch):

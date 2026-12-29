@@ -398,7 +398,7 @@ def test_a_project_chat_gets_its_projects_industry(work):
 def test_the_visualization_guide_loads_on_demand():
     guide = tools.run("read_guide", {"name": "visualization"}, None)
     assert "save_chart(chart, " in guide and "geo/us-counties.json" in guide
-    # The system prompt only says when to read it: the details stay out of every request.
+    # The system prompt names the guide; its contents are loaded on demand.
     assert 'read_guide("visualization")' in agent.SYSTEM_PROMPT
     assert "mark_geoshape" not in agent.SYSTEM_PROMPT
     with pytest.raises(ValueError, match="No guide named 'maps'"):
@@ -425,7 +425,7 @@ def test_schedule_the_workflow_this_chat_ran(work):
     )  # fmt: skip
 
     [schedule] = schedules.list_all()
-    assert schedule.project_id == project.id  # this chat's project, not a new one
+    assert schedule.project_id == project.id  # this chat's project
     assert schedule.inputs == {"state": "Georgia", "county": ""}  # this run's inputs
     assert (schedule.timezone, schedule.time, schedule.day) == ("America/Chicago", "08:00", 15)
     assert result.startswith(f"Scheduled: {schedule.id}: Deposit market share – Georgia, ")
@@ -441,7 +441,7 @@ def test_schedule_another_workflow_makes_its_own_project(chat):
     [schedule] = schedules.list_all()
     assert schedule.project_id != chat.project_id
     assert projects.get(schedule.project_id).name == "Balance sheet benchmark – Synovus"
-    assert schedule.timezone == "UTC"  # the browser never said
+    assert schedule.timezone == "UTC"  # no time zone from the browser
 
 
 def test_list_change_pause_resume_delete(chat):
@@ -497,7 +497,7 @@ def test_a_follow_up_chat_schedules_in_the_workflow_project_once(work):
     [schedule] = schedules.list_all()
     assert (schedule.project_id, schedule.inputs) == (project.id, {"state": "Ohio"})
 
-    # Asked again (e.g. "make it quarterly instead"): change it, don't add one.
+    # A second request updates the existing schedule.
     with pytest.raises(ValueError, match="already has this schedule: .*action 'update'"):
         tools.manage_schedule(
             "create",

@@ -1,4 +1,4 @@
-"""Tests for the data tools, with the warehouse faked so nothing hits Snowflake."""
+"""Tests for the data tools, with the warehouse faked."""
 
 import pytest
 
@@ -50,7 +50,7 @@ def test_run_sql_blocks_non_read_queries(monkeypatch, sql):
     calls = fake_query(monkeypatch, {"columns": [], "rows": [], "truncated": False})
     with pytest.raises(ValueError, match="read-only"):
         tools.run_sql(sql)
-    assert calls == []  # never sent to Snowflake
+    assert calls == []  # rejected before reaching Snowflake
 
 
 def test_describe_unknown_table_explains_what_to_do(monkeypatch):

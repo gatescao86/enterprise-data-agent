@@ -1,9 +1,4 @@
-"""Tests for the agent loop, with Claude replaced by scripted fake replies.
-
-monkeypatch swaps llm.stream for a function that returns pre-written responses
-in order, and swaps tools.run for a tiny fake tool, so we can check exactly
-how the loop behaves without the API or a Snowflake connection.
-"""
+"""Tests for the agent loop, with llm.stream and tools.run replaced by fakes."""
 
 import base64
 import json
@@ -31,9 +26,8 @@ def reply(stop_reason, *blocks):
 def fake_claude(monkeypatch, *replies, deltas=()):
     """Make llm.stream return these replies one by one.
 
-    Like the real one, it is a generator: it yields `deltas` as text_delta
-    events (none by default, to keep the other tests short), then returns.
-    Returns a list that records each call's tool_choice and last message.
+    The fake yields `deltas` as text_delta events, then returns the reply.
+    Returns a list recording each call's tool_choice and last message.
     """
     queue = list(replies)
     calls = []
@@ -71,7 +65,7 @@ def test_text_is_streamed_then_the_answer_follows(monkeypatch, conversation):
 
 
 def test_stopping_while_text_streams_rolls_back(monkeypatch, conversation):
-    """Like pressing Stop while Claude is still writing."""
+    """Stop pressed while Claude is writing."""
     fake_claude(monkeypatch, reply("end_turn", text("never finished")), deltas=["Hel", "lo"])
 
     events = agent.run_turn(conversation, "hi")
@@ -108,7 +102,7 @@ def test_tool_call_events_and_history(monkeypatch, conversation):
     assert history[2]["content"] == [
         {"type": "tool_result", "tool_use_id": "t1", "content": "42", "is_error": False}
     ]
-    # Claude's replies are stored as plain dicts, so the history can be saved.
+    # Replies are stored as plain dicts.
     assert history[1]["content"] == [
         {"type": "tool_use", "id": "t1", "name": "run_sql", "input": {"sql": "SELECT 6 * 7"}}
     ]
@@ -192,8 +186,7 @@ def test_answers_without_tools_at_the_step_limit(monkeypatch, conversation):
     events = ask(conversation, "loop forever")
 
     assert events[-1] == {"type": "answer", "text": "Found ORDERS; the chart is not done."}
-    # The extra call had tools switched off, and the note rode along with the
-    # last tool results (one user message, so roles still alternate).
+    # The extra call had tools disabled; the note is in the last tool-result message.
     assert len(calls) == agent.MAX_STEPS + 1
     assert all(c["tool_choice"] is None for c in calls[:-1])
     assert calls[-1]["tool_choice"] == {"type": "none"}
@@ -215,7 +208,6 @@ def test_step_limit_falls_back_to_a_stop_message(monkeypatch, conversation):
     answer = ask(conversation, "loop forever")[-1]["text"]
 
     assert "limit" in answer
-    # Stored as text, so the next turn's history is still valid.
     stored = {"role": "assistant", "content": [{"type": "text", "text": answer}]}
     assert conversation.history[-1] == stored
 
@@ -239,13 +231,13 @@ def test_api_error_rolls_back_the_turn(monkeypatch, conversation):
 
 
 def test_stopping_mid_turn_rolls_back(monkeypatch, conversation):
-    """Like a browser disconnecting while a tool runs."""
+    """A disconnect while a tool runs."""
     monkeypatch.setattr(tools, "run", lambda name, tool_input, conversation: "ok")
     fake_claude(monkeypatch, reply("tool_use", tool_use("t1", "list_tables", {})))
 
     events = agent.run_turn(conversation, "question")
     assert next(events)["type"] == "tool_start"
-    events.close()  # stop listening: Python raises GeneratorExit inside run_turn
+    events.close()  # raises GeneratorExit inside run_turn
 
     assert conversation.history == []
 

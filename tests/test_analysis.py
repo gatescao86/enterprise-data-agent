@@ -1,8 +1,7 @@
 """Tests for the Docker sandbox.
 
-The first group fakes `docker`, so it runs anywhere. The second group runs
-real containers and is skipped until Docker is running and the image is built:
-    docker build -t data-agent-sandbox sandbox/
+The first group fakes `docker`. The second runs real containers and is skipped
+unless Docker is running and the image is built.
 """
 
 import json
@@ -34,7 +33,7 @@ def test_docker_command_locks_the_container_down(tmp_path):
         f"-v {analysis.SKILLS_DIR}:/skills:ro",
     ]:
         assert flag in cmd
-    # The only environment variables passed in are these three: no secrets.
+    # Only these environment variables are passed in.
     cmd_list = analysis.docker_command("sandbox-x", tmp_path)
     env = [cmd_list[i + 1] for i, arg in enumerate(cmd_list) if arg == "-e"]
     assert env == ["HOME=/tmp", "MPLBACKEND=Agg", "MPLCONFIGDIR=/tmp"]
@@ -47,7 +46,7 @@ def test_missing_docker_gives_a_clear_error(monkeypatch, work):
 
 
 def fake_docker(monkeypatch, behaviour):
-    """Pretend docker exists; `behaviour(cmd, **kwargs)` plays the subprocess."""
+    """Fake docker; `behaviour(cmd, **kwargs)` plays the subprocess."""
     calls = []
 
     def run(cmd, **kwargs):
@@ -264,7 +263,7 @@ def test_save_chart_applies_the_shared_theme(work):
 def test_save_chart_draws_maps_offline(work):
     analysis.run_python(STATE_MAP, work)
     spec = (work / "outputs" / "state_map.vl.json").read_text()
-    # The spec keeps the short URL (the browser loads /geo/...); the picture had it inlined.
+    # The spec keeps the short URL; the PNG render had it inlined.
     assert '"url":"geo/us-states.json"' in spec
     assert (work / "outputs" / "state_map.png").stat().st_size > 10_000
 

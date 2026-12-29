@@ -1,14 +1,13 @@
 """Build the map shapes that interactive charts use: web/public/geo/*.json.
 
-Run once (and again only to change the shapes), from the repo root:
+Run from the repo root:
     cd web && npm install && cd ..
     uv run python scripts/build_geo.py
 
-It takes TopoJSON files from the us-atlas and world-atlas npm packages and
-renames every shape's id to our geo_id ('geoId/06', 'geoId/06037',
-'country/USA'), so a chart can join data on geo_id with no code conversion.
-The output is committed; the browser loads it from /geo/..., and the sandbox
-sees the same folder read-only at /geo (see analysis.docker_command).
+Reads TopoJSON from the us-atlas and world-atlas npm packages and sets each
+shape's id to its geo_id ('geoId/06', 'geoId/06037', 'country/USA'). The
+output is committed; the browser serves it at /geo/... and the sandbox mounts
+it read-only at /geo.
 """
 
 import json
@@ -28,8 +27,8 @@ def load(path: str) -> dict:
 def rename_ids(topology: dict, obj: str, new_id) -> list[str]:
     """Give each shape in topology.objects[obj] the id new_id(old_id).
 
-    Shapes with no new id keep id None (they still draw, but match no data).
-    Returns the names of those shapes, to report.
+    Shapes with no new id get id None (drawn, matching no data); their names
+    are returned.
     """
     unmatched = []
     for shape in topology["objects"][obj]["geometries"]:
@@ -72,7 +71,7 @@ def main() -> None:
     rename_ids(counties, "states", us_id)
     write("us-counties.json", counties)
 
-    # 50m rather than 110m: 110m leaves out small countries (Singapore, Bahrain, ...).
+    # 50m: the 110m set omits small countries (Singapore, Bahrain, ...).
     world = load("world-atlas/countries-50m.json")
     by_code = country_ids()
     unmatched = rename_ids(world, "countries", lambda code: by_code.get(code) if code else None)

@@ -1,9 +1,8 @@
--- One-time setup in the SECOND Snowflake account (the one with clinical trial
--- data): a read-only role, a tiny warehouse and a service user that logs in
--- with a key pair (no password). Same idea as setup_agent_role.sql.
+-- One-time setup in the second Snowflake account (clinical trial data): a
+-- read-only role, an extra-small warehouse and a key-pair service user.
 --
 -- Before running:
---   1. Make a key pair on your machine (the private key never leaves it):
+--   1. Generate a key pair locally (the private key stays on this machine):
 --        mkdir -p ~/.snowflake
 --        openssl genrsa 2048 | openssl pkcs8 -topk8 -nocrypt -out ~/.snowflake/clinical_rsa_key.p8
 --        openssl rsa -in ~/.snowflake/clinical_rsa_key.p8 -pubout -out ~/.snowflake/clinical_rsa_key.pub
@@ -13,16 +12,16 @@
 --        <PUBLIC KEY>                   the contents of clinical_rsa_key.pub, without
 --                                       the BEGIN/END lines, on one line
 --
--- Then run it in a Snowsight worksheet in that account as ACCOUNTADMIN, and
--- fill in the CLINICAL_SNOWFLAKE_* settings in .env (see .env.example).
+-- Run in a Snowsight worksheet in that account as ACCOUNTADMIN, then set the
+-- CLINICAL_SNOWFLAKE_* settings in .env (see .env.example).
 
 USE ROLE ACCOUNTADMIN;
 
--- 1. A role that can only read.
+-- 1. The read-only role.
 CREATE ROLE IF NOT EXISTS AGENT_RO
   COMMENT = 'Read-only role for the data agent';
 
--- 2. A dedicated, tiny warehouse, so the agent's spend is easy to see and cap.
+-- 2. An extra-small warehouse dedicated to the agent (separate spend tracking and cap).
 CREATE WAREHOUSE IF NOT EXISTS AGENT_WH
   WAREHOUSE_SIZE = XSMALL
   AUTO_SUSPEND = 60
@@ -33,7 +32,7 @@ CREATE WAREHOUSE IF NOT EXISTS AGENT_WH
 
 GRANT USAGE ON WAREHOUSE AGENT_WH TO ROLE AGENT_RO;
 
--- 3. Read access to the clinical trial data. Use ONE of the two blocks.
+-- 3. Read access to the clinical trial data: use one of the two blocks.
 
 -- 3a. If CLINICAL_DB is a shared (Marketplace / data share) database:
 GRANT IMPORTED PRIVILEGES ON DATABASE CLINICAL_DB TO ROLE AGENT_RO;
@@ -49,8 +48,7 @@ GRANT IMPORTED PRIVILEGES ON DATABASE CLINICAL_DB TO ROLE AGENT_RO;
 --     already cover it):
 -- GRANT USAGE ON CORTEX SEARCH SERVICE CLINICAL_DB.CLINICAL_SCHEMA.<SERVICE NAME> TO ROLE AGENT_RO;
 
--- 4. A service user for the agent: key-pair login only, no password, and
---    AGENT_RO as its only role.
+-- 4. The agent's service user: key-pair login only, AGENT_RO as its only role.
 CREATE USER IF NOT EXISTS DATA_AGENT
   TYPE = SERVICE
   DEFAULT_ROLE = AGENT_RO
@@ -77,5 +75,5 @@ USE ROLE AGENT_RO;
 USE WAREHOUSE AGENT_WH;
 SHOW VIEWS IN SCHEMA CLINICAL_DB.CLINICAL_SCHEMA;
 SHOW CORTEX SEARCH SERVICES IN SCHEMA CLINICAL_DB.CLINICAL_SCHEMA;
--- And who has the role (DATA_AGENT should be listed):
+-- ...and the role's grantees (DATA_AGENT is listed):
 SHOW GRANTS OF ROLE AGENT_RO;

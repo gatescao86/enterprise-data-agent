@@ -1,27 +1,28 @@
-# Industries (see src/data_agent/industries.py).
+# Industries (schema and validation: src/data_agent/industries.py).
 #
-# suggestions: example questions for the industry's workspace (optional; shown
-# when the industry has no workflows yet).
+# suggestions: optional example questions, shown when the industry has no workflows.
 #
-# An industry's prebuilt workflows are skills, one folder each:
-#   skills/<industry id>/<skill name>/SKILL.md
-# A SKILL.md starts with YAML frontmatter, then the playbook (the steps):
-#   name          the folder's name (the agent asks for a skill by it)
-#   description   one line: what it does (on its card, and in the agent's skill list)
-#   title, order  its card's title, and its place among the industry's cards
-#   data          the data it uses, shown as chips (optional)
-#   inputs        what its form asks for
-#   project_name  the project that starting it creates
-#   prompt        the first question, asked in a new chat
-# In project_name, prompt and the playbook, {input} is replaced by what the user
-# typed; a blank optional input becomes "(not given)". Write a literal brace as
-# {{ or }}. Restart the server after editing: these files are read at startup.
+# Workflows are skills: skills/<industry id>/<skill name>/SKILL.md, YAML
+# frontmatter followed by the playbook:
+#   name           the folder's name, unique across industries
+#   description    the agent's skill index entry
+#   summary        one sentence shown on the card and panel
+#   how_it_works   {method, steps, limitations}, shown on the panel
+#   title, order   the card's title and position
+#   data           data sources, shown as chips (optional)
+#   deliverables   what a run produces
+#   inputs         the form's fields
+#   project_name   the project a run creates
+#   prompt         the first question of a run
+#   schedule_hint  the suggested schedule (optional)
+# In project_name, prompt and the playbook, {input} is replaced by the input's
+# value; a blank optional input becomes "(not given)"; {{ and }} are literal
+# braces. Loaded at server startup.
 
 - id: asset-wealth-management
   name: Asset & Wealth Management
   icon: briefcase
   description: Client prospecting, wealth flows and portfolio risk for asset and wealth managers.
-  # Example questions shown on the workspace page when there are no workflows yet.
   suggestions:
     - Which institutional managers hold the most Apple stock in their latest 13F?
     - Compare the revenue and net income of the five largest US banks over five years

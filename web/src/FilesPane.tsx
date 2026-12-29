@@ -3,9 +3,8 @@ import { type Project, getProject, shownFiles } from './api'
 import { ChevronsRightIcon, FolderIcon, MaximizeIcon, MinimizeIcon } from './Icons'
 import { Files } from './ProjectFiles'
 
-// A project's files, in a pane on the right of the project page and of its
-// chats. It can cover the page (maximized) or shrink to a thin rail (collapsed).
-// Opening a document or sheet is App's job: it swaps this pane for the editor.
+// A project's files beside the project page and its chats; can be maximized or
+// collapsed to a rail. App replaces it with the editor when a file opens.
 export default function FilesPane({
   projectId,
   refresh,
@@ -17,7 +16,7 @@ export default function FilesPane({
   onOpenChat,
 }: {
   projectId: string
-  refresh: number // bumped after each agent turn: it may have saved a file here
+  refresh: number // bumped after each agent turn
   collapsed: boolean
   onToggleCollapsed: () => void
   maximized: boolean
@@ -37,7 +36,7 @@ export default function FilesPane({
   }
 
   useEffect(() => {
-    let live = true // a slow answer for an earlier project is dropped
+    let live = true // stale responses are ignored
     getProject(projectId).then(
       (p) => live && setProject(p),
       (e) => live && setError(String(e)),

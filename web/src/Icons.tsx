@@ -1,4 +1,4 @@
-// Small inline SVG icons (no icon library needed). They take the text colour.
+// Inline SVG icons in currentColor.
 
 type Props = { className?: string }
 
@@ -44,7 +44,7 @@ export const ChevronIcon = (p: Props) => (
   </Svg>
 )
 
-// Two chevrons pointing right: collapse a pane to the right edge.
+// Collapse a pane to the right edge.
 export const ChevronsRightIcon = (p: Props) => (
   <Svg {...p}>
     <path d="m6 17 5-5-5-5M13 17l5-5-5-5" />
@@ -63,7 +63,7 @@ export const CrossIcon = (p: Props) => (
   </Svg>
 )
 
-// Two arrows out to the corners (make bigger), and in from them (restore).
+// Maximize and restore.
 export const MaximizeIcon = (p: Props) => (
   <Svg {...p}>
     <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
@@ -162,7 +162,6 @@ export const PencilIcon = (p: Props) => (
   </Svg>
 )
 
-// Two stacked pages: the Files page.
 export const FilesIcon = (p: Props) => (
   <Svg {...p}>
     <path d="M15 2H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V6Z" />
@@ -177,7 +176,6 @@ export const MessageIcon = (p: Props) => (
   </Svg>
 )
 
-// Two boxes joined by a path: a workflow (the sidebar's Workflows tab).
 export const WorkflowIcon = (p: Props) => (
   <Svg {...p}>
     <rect x="3" y="3" width="8" height="8" rx="2" />
@@ -186,7 +184,6 @@ export const WorkflowIcon = (p: Props) => (
   </Svg>
 )
 
-// A clock face: scheduled runs (the sidebar's Scheduled tab).
 export const ClockIcon = (p: Props) => (
   <Svg {...p}>
     <circle cx="12" cy="12" r="9" />
@@ -194,7 +191,6 @@ export const ClockIcon = (p: Props) => (
   </Svg>
 )
 
-// Three lines, shorter each: a filter.
 export const FilterIcon = (p: Props) => (
   <Svg {...p}>
     <path d="M4 6h16M7 12h10M10 18h4" />
@@ -209,7 +205,6 @@ export const MoreIcon = (p: Props) => (
   </Svg>
 )
 
-// An arrow up and to the right: opens elsewhere.
 export const ArrowUpRightIcon = (p: Props) => (
   <Svg {...p}>
     <path d="M7 17 17 7M8 7h9v9" />

@@ -28,9 +28,7 @@ import {
 import { WorkflowCards } from './IndustriesPage'
 import Markdown from './Markdown'
 
-// Scheduled runs: a workflow that runs again on its own. Each run is a new
-// chat in the workflow's project, made by the server, so it happens whether
-// or not this page is open.
+// Scheduled workflow runs. Runs are server-side chats in the workflow's project.
 
 const FREQUENCIES: Option[] = [
   { value: 'daily', label: 'Daily' },
@@ -41,7 +39,7 @@ const FREQUENCIES: Option[] = [
 const WEEKDAYS: Option[] = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(
   (label, i) => ({ value: String(i), label }),
 )
-// 1-31. A day a month doesn't have (the 31st in April) runs on its last day.
+// 1-31, clamped to the month's last day by the server.
 const DAYS: Option[] = Array.from({ length: 31 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))
 
 // "09:00" -> "9:00 AM"
@@ -50,8 +48,7 @@ function clockLabel(time: string): string {
   return `${hour % 12 || 12}:${String(minute).padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`
 }
 
-// Every 15 minutes of the day; a time off that grid (the agent may set 8:10)
-// is added, so the current value is always one of the options.
+// 15-minute steps, plus the current value if it is off the grid (e.g. 8:10).
 function timeOptions(current: string): Option[] {
   const times = Array.from({ length: 96 }, (_, i) => {
     const minutes = i * 15
@@ -61,15 +58,13 @@ function timeOptions(current: string): Option[] {
   return times.sort().map((time) => ({ value: time, label: clockLabel(time) }))
 }
 
-// "PT", "ET", ...: the time zone's short name, without standard/daylight.
+// "PT", "ET": the generic short time zone name.
 function zoneName(timezone: string): string {
   const parts = new Intl.DateTimeFormat('en-US', { timeZone: timezone, timeZoneName: 'shortGeneric' })
   return parts.formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value ?? timezone
 }
 
-// The "Repeat task" card: a switch, and when it is on, how often (and on
-// which weekday or day of the month) and at what time. Used by the workflow
-// panel, the Scheduled tab and the offer under a finished run.
+// The "Repeat task" card: a switch, then frequency, weekday or day, and time.
 export function RepeatCard({
   on,
   onToggle,
@@ -159,7 +154,7 @@ export function RepeatCard({
 
 const SELECTED_ADDRESS = /^#scheduled\/([0-9a-f]+)$/
 
-// "2026-12-27" for an instant, in a time zone: for counting calendar days.
+// "2026-12-27": the calendar date of an instant in a time zone.
 function dayIn(seconds: number, timezone: string): number {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: timezone,
@@ -171,8 +166,8 @@ function dayIn(seconds: number, timezone: string): number {
   return Date.UTC(part('year'), part('month') - 1, part('day')) / 86_400_000
 }
 
-// "Today at 9:00 AM", "Tomorrow at 9:00 AM", "Friday at 9:00 AM", "Jan 15 at
-// 9:00 AM": in the schedule's time zone, named when it isn't the browser's.
+// "Today at 9:00 AM", "Friday at 9:00 AM", "Jan 15 at 9:00 AM", in the
+// schedule's time zone (named when it differs from the browser's).
 function nextRunLabel(seconds: number, timezone: string): string {
   const days = dayIn(seconds, timezone) - dayIn(Date.now() / 1000, timezone)
   const date = new Date(seconds * 1000)
@@ -188,7 +183,6 @@ function nextRunLabel(seconds: number, timezone: string): string {
   return `${day} at ${clock}${timezone === TIMEZONE ? '' : ` ${zoneName(timezone)}`}`
 }
 
-// What the Next run column says.
 function nextRun(schedule: Schedule): string {
   if (schedule.last_status === 'running') return 'Running now'
   if (!schedule.enabled) return 'Paused'
@@ -213,7 +207,7 @@ function ago(seconds: number): string {
   return 'just now'
 }
 
-// The group a past run is listed under, by the browser's calendar.
+// A past run's group heading, in the browser's time zone.
 function runGroup(seconds: number): string {
   const days = dayIn(Date.now() / 1000, TIMEZONE) - dayIn(seconds, TIMEZONE)
   if (days === 0) return 'Today'
@@ -221,14 +215,14 @@ function runGroup(seconds: number): string {
   return days < 7 ? 'Last 7 days' : days < 30 ? 'Last 30 days' : 'Earlier'
 }
 
-// "Dec 26" (with the year when it isn't this one).
+// "Dec 26", with the year when not the current one.
 function shortDate(seconds: number): string {
   const date = new Date(seconds * 1000)
   const thisYear = date.getFullYear() === new Date().getFullYear()
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(thisYear ? {} : { year: 'numeric' }) })
 }
 
-// An answer as one line of plain text, for the list of past runs.
+// Markdown flattened to one line of plain text.
 function plain(markdown: string): string {
   return markdown
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '') // images
@@ -238,7 +232,6 @@ function plain(markdown: string): string {
     .trim()
 }
 
-// A schedule's mark: the same for every task, as workflows have no icons.
 function TaskIcon() {
   return (
     <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-500">
@@ -249,17 +242,16 @@ function TaskIcon() {
 
 function TaskName({ schedule }: { schedule: Schedule }) {
   return (
-    <span className="min-w-0 truncate text-sm text-gray-900">
+    <span className="min-w-0 truncate text-sm font-medium text-gray-900">
       {schedule.title}
-      {schedule.label && <span className="text-gray-500"> – {schedule.label}</span>}
+      {schedule.label && <span className="font-normal text-gray-500"> – {schedule.label}</span>}
     </span>
   )
 }
 
 type Filter = 'all' | 'active' | 'paused'
 
-// The Scheduled tab: every schedule in a table. Choosing one shows its runs
-// beside a narrower list (address #scheduled/<id>).
+// The Scheduled tab: a table, or a list beside the selected schedule (#scheduled/<id>).
 export default function ScheduledPage({
   schedules,
   industry,
@@ -269,7 +261,7 @@ export default function ScheduledPage({
   onOpenChat,
 }: {
   schedules: Schedule[]
-  industry: Industry | undefined // where new schedules come from
+  industry: Industry | undefined
   onRefresh: () => void
   onNew: (workflow: Workflow) => void
   onEdit: (schedule: Schedule) => void
@@ -282,7 +274,7 @@ export default function ScheduledPage({
   const [selectedId, setSelectedId] = useState<string | null>(() => location.hash.match(SELECTED_ADDRESS)?.[1] ?? null)
   const selected = schedules.find((s) => s.id === selectedId)
 
-  // Runs happen on the server: check back now and then, faster while one runs.
+  // Poll for server-side runs; faster while one is running.
   const running = schedules.some((s) => s.last_status === 'running')
   useEffect(() => {
     const timer = setInterval(onRefresh, running ? 5000 : 30000)
@@ -430,7 +422,7 @@ export default function ScheduledPage({
         ) : (
           <div className="mt-6">
             {errorLine}
-            <div className="grid grid-cols-[minmax(0,1fr)_14rem_9rem] gap-4 px-3 py-2 text-sm text-gray-500">
+            <div className="grid grid-cols-[minmax(0,1fr)_14rem_9rem] gap-4 border-b border-gray-200 px-3 pb-2 text-xs font-medium text-gray-500">
               <span>Task</span>
               <span>Next run</span>
               <span>Scheduled</span>
@@ -460,7 +452,6 @@ export default function ScheduledPage({
   )
 }
 
-// One schedule: its timing and actions, its last run's answer, and the runs before.
 function ScheduleDetail({
   schedule,
   error,
@@ -484,7 +475,7 @@ function ScheduleDetail({
   const [runsError, setRunsError] = useState<string | null>(null)
   const running = schedule.last_status === 'running'
 
-  // Fetched again when a run ends (last_run or last_status changes).
+  // Refetched when last_run or last_status changes.
   useEffect(() => {
     listScheduleRuns(schedule.id)
       .then(setRuns)
@@ -605,7 +596,7 @@ function OpenChat({ onClick, label = 'Open chat' }: { onClick: () => void; label
   )
 }
 
-// The last run's answer, cut short (faded) until "Show more".
+// Clipped with a fade until "Show more".
 function LastRun({ run, onOpenChat }: { run: ScheduleRun; onOpenChat: (id: string) => void }) {
   const [expanded, setExpanded] = useState(false)
   const [long, setLong] = useState(false) // taller than the cut
@@ -614,7 +605,7 @@ function LastRun({ run, onOpenChat }: { run: ScheduleRun; onOpenChat: (id: strin
   useEffect(() => {
     const element = box.current
     if (!element) return
-    // Charts load after the text, so measure again whenever its size changes.
+    // Remeasure on resize (charts load after the text).
     const observer = new ResizeObserver(() => setLong(element.scrollHeight > element.clientHeight + 1))
     observer.observe(element.firstElementChild ?? element)
     return () => observer.disconnect()
@@ -652,9 +643,8 @@ function LastRun({ run, onOpenChat }: { run: ScheduleRun; onOpenChat: (id: strin
   )
 }
 
-// After a workflow run: the "Repeat task" card, to run it again on a schedule
-// in the same project with the same inputs. It shows the project's schedule
-// of this workflow if there is one; changes apply on Save.
+// After a workflow run: the Repeat task card for the project's schedule of the
+// workflow (same inputs). Changes apply on Save.
 export function ScheduleOffer({
   industryId,
   workflow,
@@ -680,7 +670,7 @@ export function ScheduleOffer({
   const same = (a: Repeat, b: Repeat) =>
     a.frequency === b.frequency && a.time === b.time && (a.weekday ?? null) === (b.weekday ?? null) &&
     (a.day ?? null) === (b.day ?? null)
-  // Nothing to save while it matches what is saved (off and never scheduled counts as saved).
+  // Unchanged from the saved state (off with no schedule counts as saved).
   const changed = on !== savedOn || (on && !same(repeat, savedRepeat))
 
   async function save() {

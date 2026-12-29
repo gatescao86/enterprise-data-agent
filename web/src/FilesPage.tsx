@@ -19,28 +19,25 @@ import ConfirmDialog from './ConfirmDialog'
 import { FileTile } from './FileChip'
 import { ChevronIcon, DownloadIcon, FolderIcon, MessageIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from './Icons'
 
-const ChartView = lazy(() => import('./ChartView')) // vega loads only when a chart is opened
+const ChartView = lazy(() => import('./ChartView'))
 
-// The Files page: every file the user uploaded (sources) and every file the
-// agent made (artifacts), in folders: one per project of the current
-// industry, and "Chats" for chats outside any project. A folder opens as a
-// sortable grid. Documents and sheets open in the side pane (App's) to edit.
+// The Files page: uploads and artifacts of the current industry, in folders
+// (one per project, plus "Chats" for loose chats), each a sortable grid.
 
-// The folder a file belongs in: its project (a project chat's files too), or 'chats'.
-type FolderId = string // a project id, or CHATS
+// A file's folder: its project (project chats included), or CHATS.
+type FolderId = string
 const CHATS = 'chats'
 
 // A file's identity: where it lives, then its path there.
 const keyOf = (f: AnyFile) => `${f.conversation_id ?? `project:${f.project_id}`}/${f.path}`
 
-// A saved chart (x.vl.json) comes with its picture (x.png), in the same place:
-// the picture is the chart's thumbnail, not a row of its own.
+// A chart's picture (x.png beside x.vl.json) is its thumbnail and has no row of its own.
 function pictureOf(file: AnyFile, byKey: Map<string, AnyFile>): AnyFile | undefined {
   if (!isChart(file.path)) return undefined
   return byKey.get(keyOf({ ...file, path: file.path.replace(/\.vl\.json$/i, '.png') }))
 }
 
-// "CSV", "XLSX", "MD"; a chart spec is a "Chart", not JSON.
+// "CSV", "XLSX", "MD"; "Chart" for a chart spec.
 function formatOf(name: string): string {
   if (isChart(name)) return 'Chart'
   const dot = name.lastIndexOf('.')
@@ -51,8 +48,7 @@ type FileColumn = 'name' | 'folder' | 'format' | 'type' | 'created' | 'updated'
 type FolderColumn = 'name' | 'count' | 'updated'
 type Sort<C> = { column: C; descending: boolean }
 
-// Grid templates, written out in full so Tailwind sees them. Narrow (the side
-// pane open beside the page): the Created column hides.
+// Full class strings for Tailwind. Narrow layouts hide the Created column.
 const FILE_COLUMNS =
   'grid-cols-[minmax(0,1fr)_4.5rem_5rem_6rem_6.5rem] @3xl:grid-cols-[minmax(0,1fr)_4.5rem_5rem_6rem_6rem_6.5rem]'
 const SEARCH_COLUMNS =
@@ -71,12 +67,12 @@ export default function FilesPage({
   onOpenChat,
   onOpenProject,
 }: {
-  projects: ProjectSummary[] // the current industry's, and untagged ones
+  projects: ProjectSummary[]
   industryId: string | null
   openDoc: DocRef | null // highlighted in the grid
   refresh: number // bumped when a file may have changed elsewhere
   onOpenDocument: (doc: DocRef) => void
-  onDeleted: (file: AnyFile) => void // e.g. close it if it is open
+  onDeleted: (file: AnyFile) => void
   onOpenChat: (conversationId: string) => void
   onOpenProject: (projectId: string) => void
 }) {
@@ -87,7 +83,7 @@ export default function FilesPage({
   const [folderSort, setFolderSort] = useState<Sort<FolderColumn>>({ column: 'updated', descending: true })
   const [fileSort, setFileSort] = useState<Sort<FileColumn>>({ column: 'updated', descending: true })
   const [uploads, setUploads] = useState<Upload[]>([])
-  const [deleting, setDeleting] = useState<AnyFile | null>(null) // asking to confirm
+  const [deleting, setDeleting] = useState<AnyFile | null>(null)
   const nextKey = useRef(0)
 
   async function reload() {
@@ -112,8 +108,7 @@ export default function FilesPage({
 
   const byKey = useMemo(() => new Map((files ?? []).map((f) => [keyOf(f), f])), [files])
   const projectNames = new Map(projects.map((p) => [p.id, p.name]))
-  // This industry's files (and untagged ones), without chart pictures, each
-  // with its folder. A file of a project from another industry has none.
+  // This industry's files (and untagged ones) without chart pictures, with folders.
   const scoped = useMemo(() => {
     const pictures = new Set((files ?? []).map((f) => pictureOf(f, byKey)).filter((p) => p !== undefined))
     return (files ?? []).flatMap((f) => {
@@ -124,7 +119,6 @@ export default function FilesPage({
     })
   }, [files, byKey, industryId, projects])
 
-  // The open folder, unless it is gone (deleted, or another industry's now).
   const folder = openFolder === CHATS || projects.some((p) => p.id === openFolder) ? openFolder : null
   const folderName = (id: FolderId) => (id === CHATS ? 'Chats' : (projectNames.get(id) ?? 'Project'))
 
@@ -134,7 +128,7 @@ export default function FilesPage({
     return words.every((w) => text.includes(w))
   }
   const searching = words.length > 0
-  // The rows: the open folder's files, or (searching at the top) every folder's.
+  // The open folder's files, or every folder's when searching at the top level.
   const rows = scoped.filter(({ file, folder: f }) => (folder === null ? searching : f === folder) && matches(file))
 
   function upload(projectId: string, list: FileList) {
@@ -151,7 +145,7 @@ export default function FilesPage({
     }
   }
 
-  // Runs from the confirmation dialog, which shows a failure itself.
+  // Called by ConfirmDialog, which shows errors.
   async function remove(file: AnyFile) {
     try {
       await deleteAnyFile(file)
@@ -169,9 +163,9 @@ export default function FilesPage({
         <div className="flex items-end justify-between gap-4">
           <div className="min-w-0">
             {folder === null ? (
-              <h1 className="text-3xl font-medium text-gray-900">Files</h1>
+              <h1 className="text-2xl font-medium text-gray-900">Files</h1>
             ) : (
-              <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-3xl font-medium">
+              <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-2xl font-medium">
                 <button onClick={() => setOpenFolder(null)} className="shrink-0 text-gray-400 hover:text-gray-800">
                   Files
                 </button>
@@ -277,8 +271,7 @@ export default function FilesPage({
 
 type FolderRow = { id: FolderId; name: string; count: number; updated: number | null }
 
-// One row per project (empty ones too: something can be uploaded there), and
-// "Chats" when chats outside projects have files.
+// One row per project (empty ones included), plus "Chats" when loose chats have files.
 function folderRows(projects: ProjectSummary[], scoped: { file: AnyFile; folder: FolderId }[]): FolderRow[] {
   const stats = new Map<FolderId, { count: number; updated: number }>()
   for (const { file, folder } of scoped) {
@@ -296,14 +289,14 @@ function folderRows(projects: ProjectSummary[], scoped: { file: AnyFile; folder:
   return rows
 }
 
-// Compare by a column, then by name, so equal values keep a stable order.
+// Ties are broken by name.
 function compare<T>(a: T, b: T, value: (row: T) => string | number | null, name: (row: T) => string, descending: boolean) {
   const [x, y] = [value(a), value(b)]
   let order = 0
   if (x === null || y === null) order = x === y ? 0 : x === null ? 1 : -1
   else if (typeof x === 'number' && typeof y === 'number') order = x - y
   else order = String(x).localeCompare(String(y), undefined, { sensitivity: 'base', numeric: true })
-  if (x !== null && y !== null && descending) order = -order // empty values stay last either way
+  if (x !== null && y !== null && descending) order = -order // empty values sort last in both directions
   return order || name(a).localeCompare(name(b), undefined, { sensitivity: 'base', numeric: true })
 }
 
@@ -372,7 +365,7 @@ function FileGrid({
   onOpenChat,
 }: {
   rows: { file: AnyFile; folder: FolderId }[]
-  withFolder: boolean // search results across folders: say which
+  withFolder: boolean
   folderName: (id: FolderId) => string
   sort: Sort<FileColumn>
   onSort: (sort: Sort<FileColumn>) => void
@@ -437,7 +430,6 @@ function FileGrid({
   )
 }
 
-// A column header: click to sort by it, again to reverse.
 function SortHeader<C extends string>({
   label,
   column,
@@ -459,7 +451,7 @@ function SortHeader<C extends string>({
       className={`${className} min-w-0`}
     >
       <button
-        // Names read best A→Z first; numbers and dates newest or largest first.
+        // First click: names ascending, numbers and dates descending.
         onClick={() => onSort({ column, descending: active ? !sort.descending : !['name', 'folder', 'format', 'type'].includes(column) })}
         className={`flex items-center gap-1 text-xs font-medium ${active ? 'text-gray-900' : 'text-gray-500 hover:text-gray-800'}`}
       >
@@ -472,8 +464,7 @@ function SortHeader<C extends string>({
   )
 }
 
-// One file: its cells, actions on hover. Documents and sheets open in the
-// side pane, charts below the row, pictures in a new tab.
+// Documents and sheets open in the side pane, charts below the row, pictures in a new tab.
 function Row({
   file,
   columns,
@@ -539,7 +530,7 @@ function Row({
       <div className={`grid ${columns} items-center gap-x-3 px-2 py-2`}>
         <div role="cell" className="flex min-w-0 items-center gap-3">
           {thumbnail ? (
-            // The server sends png/jpg/webp inline (never svg), so this is safe to show.
+            // Only png/jpg/webp are served inline (no SVG).
             <img src={thumbnail} alt="" className="size-9 shrink-0 rounded-lg border border-gray-200 object-cover" />
           ) : (
             <FileTile name={file.name} />
@@ -640,7 +631,7 @@ function DateText({ seconds }: { seconds: number }) {
   )
 }
 
-// The name in an input box: Enter saves, Escape (or leaving it) cancels.
+// Enter saves; Escape or blur cancels.
 function RenameForm({ file, onDone }: { file: AnyFile; onDone: (changed: boolean) => Promise<void> }) {
   const [name, setName] = useState(file.name)
   const [error, setError] = useState<string | null>(null)
@@ -648,7 +639,7 @@ function RenameForm({ file, onDone }: { file: AnyFile; onDone: (changed: boolean
   const input = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    // Select the name without its ending, which can't change.
+    // Select the name without its fixed extension.
     const end = file.name.toLowerCase().endsWith('.vl.json') ? -'.vl.json'.length : file.name.lastIndexOf('.')
     input.current?.focus()
     input.current?.setSelectionRange(0, end > 0 ? end : file.name.length + end)
@@ -665,7 +656,7 @@ function RenameForm({ file, onDone }: { file: AnyFile; onDone: (changed: boolean
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
       setSaving(false)
-      input.current?.focus() // keep typing, or Esc to cancel
+      input.current?.focus()
     }
   }
 
@@ -674,7 +665,7 @@ function RenameForm({ file, onDone }: { file: AnyFile; onDone: (changed: boolean
       <input
         ref={input}
         value={name}
-        readOnly={saving} // not disabled: that would take the focus away
+        readOnly={saving} // not `disabled`: it would lose focus
         onChange={(e) => {
           setName(e.target.value)
           setError(null)
@@ -691,8 +682,7 @@ function RenameForm({ file, onDone }: { file: AnyFile; onDone: (changed: boolean
   )
 }
 
-// "Upload": into a project (a chat's uploads belong to that chat's messages).
-// Filtering by a project uploads straight there; otherwise pick one first.
+// Uploads go into a project: the open one, else one picked from the menu.
 function UploadButton({
   projects,
   only,
@@ -730,14 +720,13 @@ function UploadButton({
         disabled={projects.length === 0}
         title={projects.length === 0 ? 'Create a project first: uploads go into a project' : undefined}
         aria-expanded={only ? undefined : menu}
-        className="flex items-center gap-1.5 rounded-full bg-gray-900 px-4 py-2 text-sm text-white hover:bg-gray-700 disabled:opacity-40"
+        className="flex items-center gap-1.5 rounded-full bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-40"
       >
         <PlusIcon className="size-4" />
         Upload
       </button>
       {menu && (
         <>
-          {/* A click anywhere else closes the menu. */}
           <div className="fixed inset-0 z-10" onClick={() => setMenu(false)} />
           <div className="absolute right-0 z-20 mt-2 max-h-80 w-64 overflow-y-auto rounded-xl border border-gray-200 bg-white p-1 shadow-lg">
             <p className="px-3 pt-2 pb-1 text-xs text-gray-500">Upload to</p>

@@ -1,7 +1,7 @@
 import { diffArrays } from 'diff'
 
-// A document cut into blocks (a paragraph, a heading, a list, a table), each
-// with the blank lines after it, so joining the blocks gives back the exact text.
+// Markdown split into blocks, each with its trailing blank lines: joining them
+// reproduces the text exactly.
 export function blocks(text: string): string[] {
   const result: string[] = []
   const gaps = /\n{2,}/g
@@ -17,8 +17,7 @@ export function blocks(text: string): string[] {
 
 export type Part = { kind: 'same'; blocks: string[] } | { kind: 'change'; removed: string[]; added: string[] }
 
-// The proposal as unchanged runs and changes, a change being the blocks taken
-// out and the blocks put in at one place.
+// The proposal as unchanged runs and changes (blocks removed and inserted at one place).
 export function changes(before: string, after: string): Part[] {
   const parts: Part[] = []
   for (const part of diffArrays(blocks(before), blocks(after))) {

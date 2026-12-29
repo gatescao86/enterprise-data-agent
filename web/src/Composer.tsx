@@ -3,8 +3,7 @@ import { UPLOAD_TYPES, uploadName } from './api'
 import FileChip from './FileChip'
 import { ArrowUpIcon, PlusIcon, StopIcon } from './Icons'
 
-// A file picked with "+": it uploads right away (like ChatGPT), so it is
-// usually ready by the time the question is typed.
+// A file picked with "+", uploaded immediately.
 type Attachment = {
   key: number
   name: string // the name it gets on the server
@@ -12,8 +11,7 @@ type Attachment = {
   error?: string
 }
 
-// The message box: grows with its text, Enter sends, Shift+Enter adds a line.
-// While this page streams a turn (`live`), the send button becomes Stop.
+// Enter sends, Shift+Enter adds a line. While `live`, the send button is Stop.
 export default function Composer({
   onSend,
   onStop,
@@ -37,8 +35,7 @@ export default function Composer({
   const picker = useRef<HTMLInputElement>(null)
   const nextKey = useRef(0)
 
-  // Fit the height to the text (up to 200px, then it scrolls). A layout
-  // effect runs before the browser paints, so the box never visibly jumps.
+  // Fit the height to the text, up to 200px.
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
@@ -54,7 +51,7 @@ export default function Composer({
     for (const file of Array.from(files)) {
       const key = nextKey.current++
       const name = uploadName(file.name)
-      // Same name twice: the server replaces the file, so keep one chip.
+      // The server replaces a same-named file: one chip per name.
       setAttachments((list) => [...list.filter((a) => a.name !== name), { key, name, status: 'uploading' }])
       upload(file).then(
         () => update(key, { status: 'ready' }),
@@ -99,7 +96,6 @@ export default function Composer({
         </div>
       )}
       <div className="flex items-end gap-1">
-        {/* The real file input is hidden; the round "+" button opens it. */}
         <input
           ref={picker}
           type="file"
@@ -108,7 +104,7 @@ export default function Composer({
           hidden
           onChange={(e) => {
             if (e.target.files) addFiles(e.target.files)
-            e.target.value = '' // so picking the same file again still fires onChange
+            e.target.value = '' // re-picking the same file fires onChange
           }}
         />
         <button
@@ -126,7 +122,7 @@ export default function Composer({
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            // isComposing: don't send while typing with an input method (e.g. Chinese).
+            // isComposing: IME composition in progress.
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
               send()
@@ -137,7 +133,6 @@ export default function Composer({
           autoFocus
         />
         {live ? (
-          // type="button": clicking it must not submit the form.
           <button
             type="button"
             onClick={onStop}

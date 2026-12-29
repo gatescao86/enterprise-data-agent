@@ -2,7 +2,6 @@ import { fileType } from './fileType'
 import { CrossIcon, FileIcon } from './Icons'
 
 
-// The coloured square with a file icon (or a spinner while uploading).
 export function FileTile({ name, uploading = false }: { name: string; uploading?: boolean }) {
   return (
     <div className={`grid size-10 shrink-0 place-items-center rounded-lg text-white ${fileType(name).color}`}>
@@ -15,8 +14,7 @@ export function FileTile({ name, uploading = false }: { name: string; uploading?
   )
 }
 
-// An attached file: a coloured tile with the file's type, its name, and
-// (in the input box) a spinner while it uploads and a button to remove it.
+// An attached file; in the composer, with upload spinner and remove button.
 export default function FileChip({
   name,
   uploading = false,

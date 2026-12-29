@@ -1,12 +1,10 @@
 import { useState } from 'react'
 import type { Industry, Workflow } from './api'
-import { BankIcon, BriefcaseIcon, CheckIcon, ChevronIcon, GridIcon, HealthIcon } from './Icons'
+import { BankIcon, BriefcaseIcon, CheckIcon, ChevronIcon, GridIcon, HealthIcon, SearchIcon } from './Icons'
 
-// Industries come first: the landing page where the user chooses one, the
-// switcher at the top of the sidebar, and the industry's prebuilt workflows
-// on the workspace page. What they show comes from industries.yaml (api.ts).
+// The industry landing page, the sidebar switcher and workflow cards (from industries.yaml).
 
-// The `icon` names used in industries.yaml, with a colour for each.
+// industries.yaml `icon` names.
 const ICONS: Record<string, { Icon: typeof GridIcon; color: string }> = {
   briefcase: { Icon: BriefcaseIcon, color: 'bg-indigo-50 text-indigo-600' },
   bank: { Icon: BankIcon, color: 'bg-emerald-50 text-emerald-700' },
@@ -26,7 +24,6 @@ function count(n: number, word: string) {
   return `${n} ${word}${n === 1 ? '' : 's'}`
 }
 
-// The first page: choose an industry. Full screen, before any workspace.
 export function IndustryLanding({
   industries,
   onChoose,
@@ -58,7 +55,6 @@ export function IndustryLanding({
   )
 }
 
-// Workflows as cards; a click opens the workflow's configuration in a new chat.
 export function WorkflowCards({ workflows, onOpen }: { workflows: Workflow[]; onOpen: (workflow: Workflow) => void }) {
   return (
     <div className="grid gap-3 sm:grid-cols-2">
@@ -70,7 +66,7 @@ export function WorkflowCards({ workflows, onOpen }: { workflows: Workflow[]; on
         >
           <h3 className="text-sm font-medium text-gray-900">{workflow.title}</h3>
           <p className="mt-1 line-clamp-2 text-sm text-gray-500">{workflow.summary}</p>
-          {/* mt-auto: the chips line up at the bottom of cards of different heights. */}
+          {/* mt-auto: chips align to the card bottom. */}
           {workflow.data && (
             <div className="mt-auto flex flex-wrap gap-1.5 pt-3">
               {workflow.data.map((source) => (
@@ -86,7 +82,6 @@ export function WorkflowCards({ workflows, onOpen }: { workflows: Workflow[]; on
   )
 }
 
-// The Workflows tab: every prebuilt workflow of the industry.
 export function WorkflowsPage({
   industry,
   onOpen,
@@ -94,16 +89,37 @@ export function WorkflowsPage({
   industry: Industry | undefined
   onOpen: (workflow: Workflow) => void
 }) {
-  const workflows = industry?.workflows ?? []
+  const [query, setQuery] = useState('')
+  const all = industry?.workflows ?? []
+  // Matches the title, summary or a data source.
+  const q = query.trim().toLowerCase()
+  const workflows = all.filter((w) =>
+    [w.title, w.summary, ...(w.data ?? [])].some((text) => text.toLowerCase().includes(q)),
+  )
   return (
     <div className="flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-4xl px-6 pt-12 pb-12">
-        <h1 className="text-2xl font-medium text-gray-900">Workflows</h1>
+      <div className="mx-auto max-w-5xl px-6 pt-12 pb-12">
+        <div className="flex items-center gap-3">
+          <h1 className="mr-auto text-2xl font-medium text-gray-900">Workflows</h1>
+          {all.length > 0 && (
+            <label className="flex w-80 min-w-0 items-center gap-2 rounded-full border border-gray-300 px-3 py-1.5 focus-within:border-gray-500">
+              <SearchIcon className="size-4 shrink-0 text-gray-400" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search"
+                className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-gray-400"
+              />
+            </label>
+          )}
+        </div>
         <div className="mt-6">
           {workflows.length ? (
             <WorkflowCards workflows={workflows} onOpen={onOpen} />
           ) : (
-            <p className="text-sm text-gray-500">No workflows yet.</p>
+            <p className="px-2 py-10 text-center text-sm text-gray-400">
+              {all.length ? 'No workflows match your search.' : 'No workflows yet.'}
+            </p>
           )}
         </div>
       </div>
@@ -111,8 +127,7 @@ export function WorkflowsPage({
   )
 }
 
-// The top of the sidebar: the current industry; its menu switches to another,
-// or goes back to the landing page ("All industries").
+// The sidebar's industry menu: switch industry or return to the landing page.
 export function IndustrySwitcher({
   industries,
   current,
@@ -139,7 +154,6 @@ export function IndustrySwitcher({
       </button>
       {open && (
         <>
-          {/* A click anywhere else closes the menu. */}
           <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
           <div className="absolute left-0 z-20 mt-1 w-72 rounded-xl border border-gray-200 bg-white p-1 text-gray-900 shadow-lg">
             {industries.map((industry) => (

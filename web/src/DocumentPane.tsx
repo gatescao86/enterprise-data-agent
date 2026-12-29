@@ -17,15 +17,12 @@ import { changes, merge } from './docDiff'
 import Markdown from './Markdown'
 import { CheckIcon, ChevronIcon, CrossIcon, DownloadIcon, MaximizeIcon, MinimizeIcon } from './Icons'
 
-// A document open beside the chat: a rich text editor that saves itself as
-// markdown, or, when the agent has proposed changes to it, a review of those
-// changes (see ReviewView). Loaded lazily: the editor is a big library.
+// A markdown document beside the chat: a rich text editor with autosave, or a
+// review of the agent's pending changes (ReviewView).
 //
-// The document text comes from a model, so it is untrusted like any answer.
-// The editor only knows its own schema (paragraphs, headings, lists, tables,
-// links): raw HTML in the markdown never becomes HTML on the page, there is
-// no image node (an image could send data to another server), and the link
-// extension refuses javascript: links.
+// Security: the text is untrusted. The editor schema has no raw HTML and no
+// image node (images could exfiltrate data); the link extension rejects
+// javascript: URLs.
 
 export type Flush = () => Promise<void>
 
@@ -45,25 +42,24 @@ export default function DocumentPane({
 }: {
   doc: DocRef
   download: string | null // the file's download URL
-  conversationId: string // for links in the review (see Markdown.tsx)
-  locked: boolean // the agent is answering: no editing meanwhile
+  conversationId: string
+  locked: boolean // read-only while the agent is answering
   proposal: DocProposal | null // the agent's pending changes to this document
   refresh: number // bumped after each agent turn: reload if the file changed
-  flushRef: React.RefObject<Flush | null> // App calls it to save before asking
+  flushRef: React.RefObject<Flush | null>
   onResolved: () => void // a review finished
   onClose: () => void
   maximized: boolean // covering the conversation
   onToggleMaximize: () => void
-  backLabel?: string // set in a project: onClose goes back to this list instead of closing
+  backLabel?: string // in a project: onClose returns to the file list
 }) {
   const [status, setStatus] = useState<'saved' | 'saving' | 'unsaved' | 'failed' | 'changed'>('saved')
-  // Bumped to throw the editor away and start again from the file.
+  // Bumped to remount the editor from the file.
   const [generation, setGeneration] = useState(0)
-  const base = useRef<string | null>(null) // the version on the server our text is built on
+  const base = useRef<string | null>(null)
   const dirty = useRef(false)
 
-  // Load (again) when the document or the generation changes. A result counts
-  // only for the load it came from (its key): until then, show a placeholder.
+  // Load on document or generation change; stale results are ignored (keyed).
   const key = `${JSON.stringify(doc)}:${generation}`
   const [result, setResult] = useState<{ key: string; doc?: Doc; error?: string } | null>(null)
   const loaded = result?.key === key ? (result.doc ?? null) : null
@@ -85,8 +81,7 @@ export default function DocumentPane({
     }
   }, [doc, key])
 
-  // After an agent turn, the file may have changed (e.g. rewritten by code).
-  // Pick that up, unless the user has edits of their own not yet saved.
+  // After an agent turn, reload a changed file unless there are unsaved edits.
   useEffect(() => {
     if (refresh === 0) return
     getDocument(doc).then(
@@ -228,7 +223,7 @@ function DocEditor({
 }) {
   const timer = useRef<number | null>(null)
   const saving = useRef<Promise<void>>(Promise.resolve())
-  const stale = useRef(false) // a save was refused: never try again on this text
+  const stale = useRef(false) // a refused save is not retried
 
   const editor = useEditor({
     extensions: [
@@ -249,7 +244,7 @@ function DocEditor({
     },
   })
 
-  // One save at a time, each built on the version the previous one returned.
+  // Saves are serialized, each on the version the previous one returned.
   function save(): Promise<void> {
     if (timer.current !== null) {
       clearTimeout(timer.current)
@@ -268,7 +263,7 @@ function DocEditor({
           stale.current = true
           setStatus('changed')
         } else {
-          dirtyRef.current = true // keep it: the next save tries again
+          dirtyRef.current = true // retried by the next save
           setStatus('failed')
         }
       }
@@ -276,13 +271,11 @@ function DocEditor({
     return saving.current
   }
 
-  // The newest save (it sees the newest editor), for the effects below.
   const saveRef = useRef(save)
   useEffect(() => {
     saveRef.current = save
   })
-  // App saves before sending a question, so the agent reads what the user sees.
-  // On unmount (closing or switching documents), keep the last edits.
+  // App saves before sending a question; unmount saves pending edits.
   useEffect(() => {
     const flush = () => saveRef.current()
     flushRef.current = flush
@@ -293,7 +286,7 @@ function DocEditor({
   }, [flushRef])
 
   useEffect(() => {
-    editor?.setEditable(editable, false) // false: locking is not an edit, don't autosave
+    editor?.setEditable(editable, false) // false: no autosave
   }, [editor, editable])
 
   if (!editor) return null
@@ -308,7 +301,6 @@ function DocEditor({
 }
 
 function Toolbar({ editor, disabled }: { editor: Editor; disabled: boolean }) {
-  // Redraw the buttons when the selection's formatting changes.
   const active = useEditorState({
     editor,
     selector: ({ editor: e }) => ({
@@ -429,7 +421,7 @@ function ReviewView({
   onDone,
 }: {
   proposal: DocProposal
-  current: string // the file now: if it moved on, the proposal is out of date
+  current: string // a different version means the proposal is stale
   conversationId: string
   onDone: () => void
 }) {
@@ -460,7 +452,7 @@ function ReviewView({
   }
 
   const decided = decisions.filter((d) => d !== undefined).length
-  // Each change's number among the changes (parts also hold unchanged runs).
+  // Index among changes only (parts also contain unchanged runs).
   const numbers = parts.map((_, i) => parts.slice(0, i).filter((p) => p.kind === 'change').length)
 
   return (

@@ -1,6 +1,4 @@
-// Spreadsheet edits as operations, the same ones the server applies to the
-// file (see sheets.py). The pane applies each edit here first, so the grid
-// updates at once, and sends the operations to the server to save.
+// Spreadsheet operations, applied locally; the server applies the same ones (sheets.py).
 
 export type SheetOp =
   | { op: 'set'; sheet: string; cell: string; value: string }
@@ -9,8 +7,7 @@ export type SheetOp =
   | { op: 'insert_cols'; sheet: string; col: string; count: number }
   | { op: 'delete_cols'; sheet: string; col: string; count: number }
 
-// A sheet as the page holds it: rows of cell texts (rows can be ragged), and
-// the formulas of an Excel sheet by "row,col" (both from 0).
+// Rows of cell texts (possibly ragged), and formulas by "row,col" (0-based).
 export type Sheet = { name: string; rows: string[][]; formulas: Map<string, string> }
 
 // 0 -> 'A', 25 -> 'Z', 26 -> 'AA'
@@ -35,7 +32,7 @@ function columnIndex(letters: string): number {
   return n - 1
 }
 
-// Move the formulas the way inserting or deleting rows or columns moves cells.
+// Shift formula positions with inserted or deleted rows and columns.
 function shiftFormulas(formulas: Map<string, string>, axis: 0 | 1, at: number, delta: number): Map<string, string> {
   const moved = new Map<string, string>()
   for (const [key, formula] of formulas) {
@@ -48,7 +45,7 @@ function shiftFormulas(formulas: Map<string, string>, axis: 0 | 1, at: number, d
   return moved
 }
 
-// The sheet after one operation (a new object: React state is never changed in place).
+// The sheet after one operation (a new object).
 export function applyOp(sheet: Sheet, op: SheetOp): Sheet {
   const rows = sheet.rows.map((row) => [...row])
   let formulas = sheet.formulas
@@ -79,7 +76,7 @@ export function applyOp(sheet: Sheet, op: SheetOp): Sheet {
   return { ...sheet, rows, formulas }
 }
 
-// Text copied from a spreadsheet (tab-separated, one line per row) as cells.
+// Tab-separated clipboard text as rows of cells.
 export function parseClipboard(text: string): string[][] {
   const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n')
   return lines.map((line) => line.split('\t'))

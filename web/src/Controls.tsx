@@ -1,15 +1,12 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { CheckIcon, ChevronIcon } from './Icons'
 
-// Form controls drawn by the app, so they look the same in every browser: a
-// native <select> opens the system's menu (dark on some systems), which does
-// not match the rest of the page.
+// App-styled form controls (in place of native <select>).
 
 export type Option = { value: string; label: string; hint?: string }
 
-// A dropdown whose menu looks like the app's other menus (see IndustrySwitcher).
-// variant 'row': the value in gray with a chevron, for a settings row.
-// variant 'field': a full-width bordered box, like a text input.
+// variant 'row': gray value with a chevron, for a settings row.
+// variant 'field': full-width bordered box, like a text input.
 export function Dropdown({
   value,
   options,
@@ -33,7 +30,7 @@ export function Dropdown({
   const list = useRef<HTMLDivElement>(null)
   const current = options.find((o) => o.value === value)
 
-  // Opened: the chosen option in view (a long list, like times of day).
+  // On open, scroll the chosen option into view.
   useEffect(() => {
     if (open) list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'center' })
   }, [open])
@@ -93,7 +90,6 @@ export function Dropdown({
       </button>
       {open && (
         <>
-          {/* A click anywhere else closes the menu. */}
           <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
           <div
             ref={list}
@@ -128,7 +124,6 @@ export function Dropdown({
   )
 }
 
-// An on/off switch.
 export function Switch({
   on,
   onChange,
@@ -158,40 +153,65 @@ export function Switch({
 
 export type MenuItem = { label: string; onClick: () => void; checked?: boolean; danger?: boolean; disabled?: boolean }
 
-// A button that opens a short menu of actions (or choices, with checked),
-// styled like Dropdown's menu.
+// A button opening a menu of actions (or choices, with `checked`).
+// The popup is fixed-positioned: scrolling containers don't clip it.
 export function Menu({
   label,
   icon,
   items,
   active = false,
+  buttonClassName,
+  onOpenChange,
 }: {
   label: string // for screen readers and the tooltip
   icon: ReactNode
   items: MenuItem[]
-  active?: boolean // shown darker: e.g. a filter that is on
+  active?: boolean // highlighted, e.g. an active filter
+  buttonClassName?: string // replaces the default button style
+  onOpenChange?: (open: boolean) => void
 }) {
-  const [open, setOpen] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  const [position, setPosition] = useState<CSSProperties | null>(null)
+  const open = position !== null
+
+  function toggle(next: boolean) {
+    const rect = button.current?.getBoundingClientRect()
+    if (next && rect) {
+      const right = window.innerWidth - rect.right
+      // Opens upward near the bottom of the window.
+      const upward = rect.bottom + 48 + items.length * 34 > window.innerHeight
+      setPosition(upward ? { right, bottom: window.innerHeight - rect.top + 4 } : { right, top: rect.bottom + 4 })
+    } else {
+      setPosition(null)
+    }
+    onOpenChange?.(next)
+  }
+
   return (
     <div className="relative">
       <button
+        ref={button}
         type="button"
         aria-label={label}
         title={label}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        onKeyDown={(event) => event.key === 'Escape' && setOpen(false)}
-        className={`rounded-lg p-2 hover:bg-gray-100 hover:text-gray-800 ${active ? 'text-gray-900' : 'text-gray-500'}`}
+        onClick={() => toggle(!open)}
+        onKeyDown={(event) => event.key === 'Escape' && toggle(false)}
+        className={
+          buttonClassName ??
+          `rounded-lg p-2 hover:bg-gray-100 hover:text-gray-800 ${active ? 'text-gray-900' : 'text-gray-500'}`
+        }
       >
         {icon}
       </button>
       {open && (
         <>
-          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
+          <div className="fixed inset-0 z-10" onClick={() => toggle(false)} />
           <div
             role="menu"
-            className="absolute right-0 z-20 mt-1 min-w-40 rounded-xl border border-gray-200 bg-white p-1 text-gray-900 shadow-lg"
+            style={position}
+            className="fixed z-20 min-w-40 rounded-xl border border-gray-200 bg-white p-1 text-gray-900 shadow-lg"
           >
             {items.map((item) => (
               <button
@@ -200,7 +220,7 @@ export function Menu({
                 role="menuitem"
                 disabled={item.disabled}
                 onClick={() => {
-                  setOpen(false)
+                  toggle(false)
                   item.onClick()
                 }}
                 className={`flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-gray-100 disabled:opacity-40 ${

@@ -1,20 +1,19 @@
-// Talking to the FastAPI backend (src/data_agent/server.py).
+// Client for the FastAPI backend (src/data_agent/server.py).
 
-// The events the agent yields, exactly as agent.run_turn() produces them.
+// Mirrors agent.run_turn() events.
 export type AgentEvent =
-  | { type: 'text_delta'; text: string } // a piece of Claude's text, as it is written
+  | { type: 'text_delta'; text: string }
   | { type: 'tool_start'; id: string; name: string; input: Record<string, unknown> }
   | { type: 'tool_end'; id: string; name: string; ok: boolean; output: string; artifacts: string[] }
   | { type: 'answer'; text: string }
   | { type: 'error'; message: string }
   | { type: 'done' }
 
-// One question (with the names of any files attached to it) and everything
-// the agent did to answer it. A workflow run also keeps which workflow and
-// its inputs: the page shows those instead of the long question.
+// One question, its attached file names and its events. A workflow run also
+// stores the workflow and inputs.
 export type Turn = { question: string; files?: string[]; events: AgentEvent[]; workflow?: WorkflowRun }
 
-// scheduled: the id of the schedule that made this run (set by the server).
+// scheduled: the schedule that made this run.
 export type WorkflowRun = {
   industry: string
   id: string
@@ -23,22 +22,18 @@ export type WorkflowRun = {
   scheduled?: string
 }
 
-// `project_id`: the project the chat belongs to, or null for a loose chat.
-// `industry`: the industry it was started in (a project chat: the project's).
 export type ConversationSummary = { id: string; title: string; project_id?: string | null; industry?: string | null }
 
-// A whole conversation, for showing it again. `busy`: a turn is still running.
+// `busy`: a turn is running.
 export type Conversation = ConversationSummary & { busy: boolean; turns: Turn[] }
 
-// `industry`: the id of the industry the project belongs to, or null.
 export type ProjectSummary = { id: string; name: string; industry?: string | null }
 
-// A file in a project: uploaded by the user, or an artifact saved from a chat.
 export type ProjectFile = {
   name: string
   kind: 'upload' | 'artifact'
   description: string
-  source_conversation: string | null // the chat that made an artifact
+  source_conversation: string | null
   created: number // seconds since 1970
   size: number // bytes
 }
@@ -61,8 +56,7 @@ export async function getConversation(id: string): Promise<Conversation> {
   return response.json()
 }
 
-// `projectId`: start the chat inside this project. `industry`: the one the
-// user is in (ignored in a project: its chats take the project's).
+// `industry` is required without `projectId`; project chats take the project's.
 export async function createConversation(
   projectId: string | null = null,
   industry: string | null = null,
@@ -77,21 +71,16 @@ export async function createConversation(
   return body.id
 }
 
-// Send a question and yield each event as the server streams it.
-// `signal` cancels it: aborting closes the connection, and the server then
-// stops the turn (see stream_turn in server.py).
-//
-// The browser's built-in EventSource can only make GET requests, and we need
-// POST (the question goes in the body). So we read the response body
-// ourselves: it arrives in chunks, and SSE ends each message with a blank
-// line ("\n\n").
+// Send a question and yield the streamed events. Aborting `signal` closes the
+// connection, which stops the turn on the server. SSE is parsed by hand
+// (EventSource supports GET only).
 export async function* sendMessage(
   conversationId: string,
   text: string,
   files: string[],
   signal?: AbortSignal,
-  document?: string | null, // the path of the document open in the side pane
-  workflow?: WorkflowRun, // the turn is a workflow run with these inputs
+  document?: string | null,
+  workflow?: WorkflowRun,
 ): AsyncGenerator<AgentEvent> {
   const response = await fetch(`/api/conversations/${conversationId}/messages`, {
     method: 'POST',
@@ -101,7 +90,7 @@ export async function* sendMessage(
       files,
       document: document ?? null,
       workflow: workflow ?? null,
-      timezone: TIMEZONE, // for schedules the agent sets
+      timezone: TIMEZONE,
     }),
     signal,
   })
@@ -113,21 +102,18 @@ export async function* sendMessage(
     const { value, done } = await reader.read()
     if (done) return
     buffer += value
-    // A chunk may hold several messages, or only part of one: handle every
-    // complete message and keep the rest for the next chunk.
+    // Process complete messages; keep a partial one for the next chunk.
     let end
     while ((end = buffer.indexOf('\n\n')) !== -1) {
       const message = buffer.slice(0, end)
       buffer = buffer.slice(end + 2)
-      // Each message is "event: <type>\ndata: <json>". The JSON already
-      // includes the type, so the data line is all we need.
+      // "event: <type>\ndata: <json>"; the JSON includes the type.
       const data = message.split('\n').find((line) => line.startsWith('data: '))
       if (data) yield JSON.parse(data.slice('data: '.length)) as AgentEvent
     }
   }
 }
 
-// FastAPI puts the reason for a 4xx in {"detail": "..."}.
 async function errorDetail(response: Response): Promise<string> {
   const body = await response.json().catch(() => null)
   return typeof body?.detail === 'string' ? body.detail : `HTTP ${response.status}`
@@ -135,8 +121,7 @@ async function errorDetail(response: Response): Promise<string> {
 
 export const UPLOAD_TYPES = '.pdf,.csv,.xlsx,.xls' // for <input accept>
 
-// The server only takes simple names (see UPLOAD_NAME in workspace.py), so
-// replace anything else: "Ventes été 2026.xlsx" -> "Ventes _t_ 2026.xlsx".
+// Matches UPLOAD_NAME in workspace.py: "Ventes été 2026.xlsx" -> "Ventes _t_ 2026.xlsx".
 export function uploadName(name: string): string {
   return (
     name
@@ -146,26 +131,21 @@ export function uploadName(name: string): string {
   )
 }
 
-// Upload one file to the conversation's uploads/. Returns its name there,
-// which is what a message refers to.
+// Upload to the conversation's uploads/; returns the stored name.
 export async function uploadFile(conversationId: string, file: File): Promise<string> {
   const name = uploadName(file.name)
   const response = await fetch(`/api/conversations/${conversationId}/uploads/${encodeURIComponent(name)}`, {
     method: 'PUT',
-    body: file, // the raw bytes, streamed from disk by the browser
+    body: file,
   })
   if (!response.ok) throw new Error(await errorDetail(response))
   return name
 }
 
 // ---- Industries ---------------------------------------------------------------
-// From industries.yaml on the server. Starting a workflow creates a project
-// (its playbook becomes the project's instructions) and gives back the first
-// question to ask in it.
+// From industries.yaml. Starting a workflow returns a project and its first question.
 
-// type 'file': the page uploads the chosen file to the new project, and the
-// input's value is the file's name there. options: a dropdown. advanced: shown
-// under Advanced settings.
+// type 'file': the value is the uploaded file's name in the project.
 export type WorkflowInput = {
   name: string
   label: string
@@ -180,16 +160,15 @@ export type WorkflowInput = {
 export type Workflow = {
   id: string
   title: string
-  description: string // for the agent: which skill fits a request
-  summary: string // for people: one sentence under the title
-  how_it_works: { method: string; steps: string[]; limitations: string[] } // in plain business language
-  data?: string[] // the data it uses, shown as chips
-  deliverables?: string[] // what a run makes, e.g. Excel workbook, Report
+  description: string // the agent's skill index
+  summary: string // one sentence for the page
+  how_it_works: { method: string; steps: string[]; limitations: string[] }
+  data?: string[]
+  deliverables?: string[]
   inputs: WorkflowInput[]
   schedule_hint: Repeat // the schedule offered after a run
 }
 
-// suggestions: example questions for the workspace page.
 export type Industry = {
   id: string
   name: string
@@ -209,7 +188,7 @@ export async function startWorkflow(
   industryId: string,
   workflowId: string,
   inputs: Record<string, string>,
-  projectId: string | null = null, // a rerun: refill this project instead of making one
+  projectId: string | null = null, // a rerun: refill this project
 ): Promise<{ project_id: string; prompt: string }> {
   const response = await fetch(`/api/industries/${industryId}/workflows/${workflowId}/start`, {
     method: 'POST',
@@ -221,14 +200,13 @@ export async function startWorkflow(
 }
 
 // ---- Schedules ---------------------------------------------------------------
-// A schedule runs a workflow again on its own: each run is a new chat in the
-// workflow's project, made by the server (no page needs to be open).
+// Each run is a server-side chat in the workflow's project.
 
 export const TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 export type Frequency = 'daily' | 'weekly' | 'monthly' | 'quarterly'
 
-// weekday: 0 = Monday (weekly). day: 1-31 (monthly, quarterly; a shorter month runs on its last day). time: "HH:MM".
+// weekday: 0 = Monday (weekly). day: 1-31 (monthly, quarterly; clamped to the month's end). time: "HH:MM".
 export type Repeat = {
   frequency: Frequency
   time: string
@@ -242,7 +220,7 @@ export type Schedule = {
   project_id: string
   industry: string
   workflow_id: string
-  title: string // the workflow's
+  title: string
   label: string // its first input, e.g. the bank
   inputs: Record<string, string>
   repeat: Repeat & { timezone: string }
@@ -300,13 +278,13 @@ export async function runScheduleNow(id: string) {
   if (!response.ok) throw new Error(await errorDetail(response))
 }
 
-// One run of a schedule's workflow in its project (a chat), newest first.
+// One run of a schedule's workflow in its project.
 export type ScheduleRun = {
   conversation_id: string
   at: number // seconds since 1970
   status: 'ok' | 'failed' | 'running'
   answer: string // the run's final answer (Markdown)
-  scheduled: boolean // false: started by hand
+  scheduled: boolean // false: manual run
 }
 
 export async function listScheduleRuns(id: string): Promise<ScheduleRun[]> {
@@ -329,11 +307,11 @@ export async function getProject(id: string): Promise<Project> {
   return response.json()
 }
 
-export async function createProject(name: string, industry: string | null = null): Promise<string> {
+export async function createProject(name: string, industry: string | null = null, instructions = ''): Promise<string> {
   const response = await fetch('/api/projects', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, industry }),
+    body: JSON.stringify({ name, industry, instructions }),
   })
   if (!response.ok) throw new Error(await errorDetail(response))
   const body: { id: string } = await response.json()
@@ -349,11 +327,33 @@ export async function updateProject(id: string, change: { name?: string; instruc
   if (!response.ok) throw new Error(await errorDetail(response))
 }
 
+// Deletes the project with its files, chats and schedules.
+export async function deleteProject(id: string) {
+  const response = await fetch(`/api/projects/${id}`, { method: 'DELETE' })
+  if (!response.ok) throw new Error(await errorDetail(response))
+}
+
+// An empty title restores the default (the first question).
+export async function renameConversation(id: string, title: string) {
+  const response = await fetch(`/api/conversations/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  })
+  if (!response.ok) throw new Error(await errorDetail(response))
+}
+
+// Refused (409) while a turn is running.
+export async function deleteConversation(id: string) {
+  const response = await fetch(`/api/conversations/${id}`, { method: 'DELETE' })
+  if (!response.ok) throw new Error(await errorDetail(response))
+}
+
 export function projectFileUrl(projectId: string, name: string): string {
   return `/api/projects/${projectId}/files/${encodeURIComponent(name)}`
 }
 
-// Upload a document to the project. Same name again: replaced.
+// Replaces a same-named file.
 export async function uploadProjectFile(projectId: string, file: File): Promise<string> {
   const name = uploadName(file.name)
   const response = await fetch(projectFileUrl(projectId, name), { method: 'PUT', body: file })
@@ -361,8 +361,7 @@ export async function uploadProjectFile(projectId: string, file: File): Promise<
   return name
 }
 
-// The "Save to project" button: copies one of the chat's outputs into its
-// project. Returns the name it got there ("chart (2).png" if taken).
+// Copy a chat output into its project; returns the stored name ("chart (2).png" if taken).
 export async function saveToProject(conversationId: string, path: string): Promise<string> {
   const response = await fetch(`/api/conversations/${conversationId}/save-to-project`, {
     method: 'POST',
@@ -380,9 +379,8 @@ export async function deleteProjectFile(projectId: string, name: string) {
 }
 
 // The URL of an artifact such as "outputs/chart.png", or null if the path is
-// not one of this conversation's output files. Used to decide what counts as
-// "ours": only our own files may be shown as images (see Markdown.tsx).
-// (The server checks the path again; this is not the security boundary.)
+// not one of this conversation's outputs (Markdown.tsx shows only those as
+// images). The server validates the path again.
 export function fileUrl(conversationId: string, path: string): string | null {
   const parts = path.replace(/^\.\//, '').split('/')
   if (parts[0] !== 'outputs' || parts.length < 2 || parts.some((p) => p === '' || p === '.' || p === '..')) {
@@ -391,13 +389,12 @@ export function fileUrl(conversationId: string, path: string): string | null {
   return `/api/conversations/${conversationId}/files/${parts.map(encodeURIComponent).join('/')}`
 }
 
-// An interactive chart spec written by chartkit.save_chart (see ChartView.tsx).
+// A chart spec from chartkit.save_chart.
 export function isChart(path: string): boolean {
   return /\.vl\.json$/i.test(path)
 }
 
-// A saved chart (x.vl.json) comes with its picture (x.png): the picture is the
-// chart's thumbnail, not a file row of its own.
+// A chart's picture (x.png beside x.vl.json): a thumbnail with no file row of its own.
 export function pictureOf(file: ProjectFile, files: ProjectFile[]): string | undefined {
   const picture = file.name.replace(/\.vl\.json$/i, '.png')
   return isChart(file.name) && files.some((f) => f.name === picture) ? picture : undefined
@@ -408,24 +405,21 @@ export function shownFiles(files: ProjectFile[]): ProjectFile[] {
   return files.filter((f) => !pictures.has(f.name))
 }
 
-// Only these are shown inline; the server sends everything else as a download.
+// Served inline; everything else is an attachment.
 export function isImage(path: string): boolean {
   return /\.(png|jpe?g|webp)$/i.test(path)
 }
 
 // ---- Documents in the side pane ----------------------------------------------
-// Markdown and text files: a chat's outputs/x.md (or project/x.md in a project
-// chat), or a file on the project page.
+// Markdown and text files: outputs/x.md or project/x.md in a chat, or a project file.
 
 export type DocRef =
   { kind: 'chat'; conversationId: string; path: string } | { kind: 'project'; projectId: string; name: string }
 
 export type Doc = { text: string; version: string }
 
-// The agent's proposed changes to one file, waiting for review. A
-// spreadsheet's come described, with the file as it would be (preview) and
-// the cells set and rows inserted marked as [sheet, row, col] / [sheet, row],
-// counted from 1.
+// The agent's pending changes to one file. A spreadsheet's include a preview
+// and the cells set / rows inserted as [sheet, row, col] / [sheet, row], from 1.
 export type DocProposal = { id: string; path: string; kind: 'document'; base_text: string; proposed_text: string }
 export type SheetProposal = {
   id: string
@@ -443,14 +437,13 @@ export function isDocument(path: string): boolean {
   return /\.(md|txt)$/i.test(path)
 }
 
-// CSV and Excel files open in the side pane as a grid (.xls is too old to edit).
+// .xls is not editable.
 export function isSheet(path: string): boolean {
   return /\.(csv|xlsx)$/i.test(path)
 }
 
-// A spreadsheet as the server sends it: each sheet's cells as text, and the
-// formulas as [row, col, formula] counted from 1. editable is false (with
-// the reason) for files too big, or Excel files with charts or macros.
+// Cells as text; formulas as [row, col, formula] from 1. editable is false
+// (with a reason) for large files and workbooks with charts or macros.
 export type SheetData = {
   sheets: { name: string; rows: string[][]; formulas: [number, number, string][] }[]
   version: string
@@ -469,10 +462,10 @@ export async function getSheet(doc: DocRef): Promise<SheetData> {
   return response.json()
 }
 
-// Thrown while the agent is answering: nothing is wrong, save again later.
+// The agent is answering (423); retry later.
 export class AgentBusy extends Error {}
 
-// Saves edits (operations, see sheetOps.ts) made on `baseVersion`; returns the new version.
+// Saves operations (sheetOps.ts) made on `baseVersion`; returns the new version.
 export async function saveSheet(doc: DocRef, ops: unknown[], baseVersion: string): Promise<string> {
   const response = await fetch(sheetUrl(doc), {
     method: 'POST',
@@ -505,7 +498,7 @@ export async function getDocument(doc: DocRef): Promise<Doc> {
   return response.json()
 }
 
-// Thrown when the file changed since it was read: never overwrite it.
+// The file changed since it was read (409).
 export class DocumentChanged extends Error {}
 
 // Saves text written on top of `baseVersion`; returns the new version.
@@ -514,7 +507,7 @@ export async function saveDocument(doc: DocRef, text: string, baseVersion: strin
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text, base_version: baseVersion }),
-    keepalive: text.length < 60_000, // lets a save on close finish (browsers cap it at 64 KB)
+    keepalive: text.length < 60_000, // lets a save on close complete (64 KB limit)
   })
   if (response.status === 409) throw new DocumentChanged(await errorDetail(response))
   if (!response.ok) throw new Error(await errorDetail(response))
@@ -528,8 +521,8 @@ export async function listProposals(conversationId: string): Promise<Proposal[]>
   return response.json()
 }
 
-// Finish a review. A document: the text the user accepted, or null if they
-// rejected it all. A spreadsheet: the positions of the changes accepted.
+// Finish a review: a document's accepted text (null: all rejected), or a
+// spreadsheet's accepted change positions.
 export async function resolveProposal(
   conversationId: string,
   proposalId: string,
@@ -544,8 +537,7 @@ export async function resolveProposal(
 }
 
 // ---- The Files page ------------------------------------------------------------
-// Every file in every project and chat. `path`: a project file's name, or a
-// chat's uploads/<name> or outputs/<path>.
+// `path`: a project file's name, or a chat's uploads/<name> or outputs/<path>.
 
 export type AnyFile = {
   name: string
@@ -555,7 +547,7 @@ export type AnyFile = {
   project_name: string | null
   conversation_id: string | null // null: a project file
   conversation_title: string | null
-  source_conversation: string | null // the chat that made a saved artifact
+  source_conversation: string | null
   description: string
   size: number // bytes
   created: number // seconds since 1970
@@ -569,7 +561,6 @@ export async function listAllFiles(): Promise<AnyFile[]> {
   return response.json()
 }
 
-// Where to download it (and, for pictures, to show it).
 export function anyFileUrl(file: AnyFile): string {
   if (!file.conversation_id) return projectFileUrl(file.project_id!, file.path)
   return `/api/conversations/${file.conversation_id}/files/${file.path.split('/').map(encodeURIComponent).join('/')}`
@@ -580,7 +571,7 @@ export async function deleteAnyFile(file: AnyFile) {
   if (!response.ok) throw new Error(await errorDetail(response))
 }
 
-// Only project files can be renamed: a chat's history refers to its files by name.
+// Only project files can be renamed (chat histories refer to files by name).
 export async function renameProjectFile(projectId: string, name: string, newName: string): Promise<string> {
   const response = await fetch(projectFileUrl(projectId, name), {
     method: 'PATCH',
@@ -592,7 +583,6 @@ export async function renameProjectFile(projectId: string, name: string, newName
   return body.name
 }
 
-// The side pane's document for a file, or null if it can't be opened there.
 export function docOf(file: AnyFile): DocRef | null {
   if (!isDocument(file.name) && !isSheet(file.name)) return null
   if (!file.conversation_id) return { kind: 'project', projectId: file.project_id!, name: file.path }

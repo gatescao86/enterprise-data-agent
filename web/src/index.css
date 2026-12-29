@@ -1,7 +1,6 @@
 @import "tailwindcss";
 
-/* Snowflake's brand blues, for the navigation pane: Snowflake Blue (accents),
-   Mid-Blue, and a deep navy shade of Mid-Blue (the pane's background). */
+/* Snowflake brand blues for the sidebar: accent, mid-blue, navy background. */
 @theme {
   --color-snowflake: #29b5e8;
   --color-snowflake-mid: #11567f;
@@ -12,13 +11,12 @@ body {
   @apply bg-white text-gray-900 antialiased;
 }
 
-/* Hide the default triangle of <details> (the tool cards draw their own). */
+/* Hide the default <details> marker. */
 summary::-webkit-details-marker {
   display: none;
 }
 
-/* Tailwind removes all default styles, so give the agent's Markdown answers
-   back readable ones: spacing, lists, tables and code. */
+/* Markdown answer styles (Tailwind's preflight removes the defaults). */
 .markdown { @apply leading-7; }
 .markdown > * + * { @apply mt-4; }
 .markdown h1 { @apply mt-6 text-2xl font-semibold; }
@@ -37,7 +35,7 @@ summary::-webkit-details-marker {
 .markdown hr { @apply border-gray-200; }
 .markdown img { @apply rounded-xl border border-gray-200; }
 
-/* The document editor (DocumentPane) reuses .markdown, plus what editing needs. */
+/* DocumentPane's editor: .markdown plus editing styles. */
 .ProseMirror td,
 .ProseMirror th { @apply relative min-w-16 align-top; }
 .ProseMirror .selectedCell::after {
@@ -51,7 +49,7 @@ summary::-webkit-details-marker {
 }
 @keyframes gapcursor-blink { to { visibility: hidden; } }
 
-/* The spreadsheet grid (SheetPane): compact cells, row numbers, marks. */
+/* SheetPane's grid. */
 .sheet-grid { --rdg-font-size: 13px; --rdg-selection-color: #2563eb; }
 .sheet-grid .sheet-rownum { @apply bg-gray-50 text-right text-xs text-gray-400; }
 .sheet-grid .sheet-formula { @apply text-blue-900; }

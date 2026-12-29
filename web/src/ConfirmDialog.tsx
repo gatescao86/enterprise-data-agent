@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
-// An in-app confirmation (in place of the browser's confirm()). A native
-// <dialog> opened with showModal(): the browser handles Escape, the backdrop
-// and keeping focus inside. The action runs from here, so a failure is shown
-// in the dialog rather than in an alert().
+// A confirmation dialog (native <dialog> with showModal()). Runs the action
+// and shows its error in the dialog.
 export default function ConfirmDialog({
   title,
   message,
@@ -46,7 +44,7 @@ export default function ConfirmDialog({
       ref={dialog}
       onClose={onClose}
       onCancel={(e) => working && e.preventDefault()} // no Escape mid-way
-      // A click on the backdrop (the dialog element itself, outside the panel) cancels.
+      // A backdrop click cancels.
       onClick={(e) => e.target === dialog.current && !working && dialog.current?.close()}
       className="m-auto w-full max-w-sm rounded-2xl p-0 shadow-xl backdrop:bg-black/30"
     >
@@ -59,7 +57,7 @@ export default function ConfirmDialog({
             type="button"
             onClick={() => dialog.current?.close()}
             disabled={working}
-            autoFocus // a destructive action is never one Enter away
+            autoFocus // destructive actions don't take initial focus
             className="rounded-lg px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 disabled:opacity-50"
           >
             Cancel

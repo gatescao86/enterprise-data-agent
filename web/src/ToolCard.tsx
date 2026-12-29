@@ -5,14 +5,11 @@ import { CheckIcon, ChevronIcon, CrossIcon } from './Icons'
 type ToolStart = Extract<AgentEvent, { type: 'tool_start' }>
 type ToolEnd = Extract<AgentEvent, { type: 'tool_end' }>
 
-// The agent's work on one question, in one place. Three cases:
-// - It planned (plan_steps): a checklist of its steps. While it works, done
-//   steps are checked, the current one spins; once the turn is over, the list
-//   collapses to "Completed 5 steps", and each step opens to its tool calls.
-// - No plan (a quick question): "Working on it…", then a quiet "Details".
-// (Older chats, from before plans, show the same way as a quick question.)
-// `activity` (workflow runs): while it works, the tool calls so far are in a
-// collapsed "Activity" line under the steps.
+// Progress for one turn.
+// - With plan_steps: a checklist; when the turn ends it collapses to
+//   "Completed N steps", each step expanding to its tool calls.
+// - Without a plan: "Working on it…", then "Details".
+// `activity` (workflow runs): a collapsed log of tool calls while running.
 export function Progress({
   events,
   finished,
@@ -63,19 +60,16 @@ export function Progress({
 type StepState = 'done' | 'current' | 'todo' | 'failed'
 type Step = { label: string; state: StepState; calls: ToolStart[] }
 
-// The checklist the events describe, or null if the agent made no plan.
-// The newest plan_steps call is the list. The current step is the highest
-// `step` any tool call has reached; once the answer text is streaming it is
-// the last step (only near the end: Claude also writes short notes between
-// tool calls, which shouldn't make the list jump ahead). A turn that ended in an error (or Stop) without an answer
-// marks the current step failed.
+// The checklist from the newest plan_steps call, or null. The current step is
+// the highest `step` reached, or the last step once the answer streams after
+// the final tool call. An error or Stop without an answer fails the current step.
 function planState(events: AgentEvent[], finished: boolean): Step[] | null {
   const plans = events.filter((e): e is ToolStart => e.type === 'tool_start' && e.name === 'plan_steps')
   const labels = plans.length ? plans[plans.length - 1].input.steps : null
   if (!Array.isArray(labels) || labels.length === 0) return null
   const last = labels.length - 1
   const calls = events.filter((e): e is ToolStart => e.type === 'tool_start' && e.name !== 'plan_steps')
-  // Each call's step (0-based). A call without one goes with the call before it.
+  // Each call's step (0-based); a call without one inherits the previous call's.
   const stepOf = new Map<string, number>()
   let previous = 0
   for (const call of calls) {
@@ -100,7 +94,7 @@ function LivePlan({ steps }: { steps: Step[] }) {
   const current = steps.find((s) => s.state === 'current')
   return (
     <div className="py-1 text-sm">
-      {/* Read out only the step now in progress, not the whole list. */}
+      {/* Announce only the current step. */}
       <p className="sr-only" aria-live="polite">
         {current?.label}
       </p>
@@ -162,7 +156,6 @@ function FinishedPlan({ steps, events }: { steps: Step[]; events: AgentEvent[] }
   )
 }
 
-// A quiet line that opens to more (the browser's own <details>).
 function Disclosure({ summary, icon, children }: { summary: string; icon: ReactNode; children: ReactNode }) {
   return (
     <details className="group/steps text-sm">
@@ -176,7 +169,7 @@ function Disclosure({ summary, icon, children }: { summary: string; icon: ReactN
   )
 }
 
-// stopped: the turn is over, so a call without a result was cut off (not running).
+// stopped: the turn ended; calls without a result were cut off.
 function Calls({ calls, events, stopped = true }: { calls: ToolStart[]; events: AgentEvent[]; stopped?: boolean }) {
   const endOf = (start: ToolStart) => events.find((e): e is ToolEnd => e.type === 'tool_end' && e.id === start.id)
   return (
@@ -195,7 +188,6 @@ function StepIcon({ state }: { state: StepState }) {
   return <span className="mx-px size-3.5 shrink-0 rounded-full border-2 border-gray-300" />
 }
 
-// A spinning circle: a round border with one side coloured, rotated forever.
 function Spinner() {
   return (
     <span className="mx-px size-3.5 shrink-0 animate-spin rounded-full border-2 border-gray-300 border-t-gray-700" />
@@ -206,14 +198,11 @@ function count(n: number, word: string) {
   return `${n} ${word}${n === 1 ? '' : 's'}`
 }
 
-// One tool call: a quiet one-line summary that expands to show the code and
-// its output. `end` is missing while the tool is still running.
-// `stopped` means the turn ended (an error) before this tool finished.
+// One tool call: a summary line expanding to code and output. `end` is absent
+// while running; `stopped`: the turn ended before it finished.
 export default function ToolCard({ start, end, stopped }: { start: ToolStart; end?: ToolEnd; stopped: boolean }) {
   const code = codeOf(start)
   return (
-    // <details> is the browser's built-in expand/collapse: no React state needed.
-    // `group` lets children style themselves by its state (group-open:...).
     <details className="group text-sm">
       <summary className="inline-flex cursor-pointer list-none items-center gap-2 rounded-lg py-1 text-gray-500 select-none hover:text-gray-800">
         <StatusIcon end={end} stopped={stopped} />
@@ -258,7 +247,6 @@ function StatusIcon({ end, stopped }: { end?: ToolEnd; stopped: boolean }) {
   return <Spinner />
 }
 
-// The SQL or Python the agent wrote: the part worth reading.
 function codeOf(start: ToolStart): string | null {
   const { sql, code } = start.input
   if (start.name === 'run_sql' && typeof sql === 'string') return sql
@@ -271,17 +259,14 @@ function fileName(path: unknown): string {
   return typeof path === 'string' ? (path.split('/').pop() ?? path) : 'a file'
 }
 
-// The tool's own input, without the progress fields (step, or status in
-// older chats), which aren't part of the call.
+// The input without progress fields (step; status in older chats).
 function inputWithoutStatus(start: ToolStart): Record<string, unknown> {
   const { status: _status, step: _step, ...input } = start.input
   return input
 }
 
-// A short human summary of what the tool call does: the agent's own status
-// sentence, or (for chats from before it wrote one) a label from the tool.
-// (`end`, once the tool has finished, can say how it went: e.g. the name a
-// saved file really got.)
+// A one-line summary: the agent's status sentence, else a label from the tool
+// (using `end` when finished, e.g. the saved file's final name).
 function describe(start: ToolStart, end?: ToolEnd): string {
   const input = start.input
   if (typeof input.status === 'string' && input.status.trim()) return input.status.trim()
@@ -305,8 +290,7 @@ function describe(start: ToolStart, end?: ToolEnd): string {
     case 'search_pubmed':
       return `Searched research papers: ${input.query}`
     case 'save_to_project': {
-      // The result ends with "project/<final name>.": it may differ from the
-      // name asked for ("chart (2).png" when "chart.png" was taken).
+      // The result ends with "project/<final name>." (may differ from the requested name).
       const saved = end?.ok ? end.output.match(/project\/(.+)\.$/)?.[1] : undefined
       return `Saved ${saved ?? (input.name ? String(input.name) : fileName(input.path))} to the project`
     }

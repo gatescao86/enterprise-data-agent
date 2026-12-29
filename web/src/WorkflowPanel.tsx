@@ -12,11 +12,9 @@ import { Dropdown } from './Controls'
 import { ClockIcon, CrossIcon, PencilIcon } from './Icons'
 import { RepeatCard } from './ScheduledPage'
 
-// A workflow being set up in a new chat: its inputs so far, and for a rerun
-// the project it ran in (the rerun is a new chat there).
-// schedule: the "Repeat task" card's starting point: the project's schedule
-// of this workflow (id) if it has one, else the workflow's suggestion.
-// saveOnly: set up from the Scheduled tab: Save the schedule, don't run now.
+// A workflow being set up in a new chat. projectId: a rerun's project.
+// schedule: the Repeat task card's initial state (the existing schedule's id, or null).
+// saveOnly: from the Scheduled tab; saves the schedule without running.
 export type Draft = {
   workflow: Workflow
   values: Record<string, string>
@@ -25,26 +23,21 @@ export type Draft = {
   saveOnly?: boolean
 }
 
-// What the Repeat task card says when the panel is submitted.
 export type RepeatChoice = { on: boolean; repeat: Repeat }
 
-// A file chosen for a file input: picked from the computer, or one already in
-// the app (any project or chat). On a rerun, a value with no picked file is a
-// file already in the project.
+// A file input's choice: a local file, or an existing app file. On a rerun, a
+// value without a choice names a file already in the project.
 export type Picked = { kind: 'upload'; file: File } | { kind: 'existing'; file: AnyFile }
 
 const SPREADSHEET = /\.(csv|xlsx|xls)$/i
 
-// The values a workflow starts with: what was given before, else each input's
-// default, else blank.
+// Initial values: given values, else each input's default, else blank.
 function initialValues(workflow: Workflow, given: Record<string, string>): Record<string, string> {
   return Object.fromEntries(workflow.inputs.map((input) => [input.name, given[input.name] ?? input.default ?? '']))
 }
 
-// The configuration panel, shown in place of the empty chat: what the
-// workflow does (and, folded, how it works), uses and makes, then its inputs (optional settings folded
-// under Advanced settings), and Run. Everything comes from the skill's
-// frontmatter, so it works the same for every industry.
+// The workflow configuration panel, in place of the empty chat. Content comes
+// from the skill's frontmatter.
 export default function WorkflowPanel({
   draft,
   onRun,
@@ -80,7 +73,7 @@ export default function WorkflowPanel({
     setStarting(true)
     setError(null)
     try {
-      await onRun(values, Object.values(picked), { on: repeatOn, repeat }) // on success this panel goes away
+      await onRun(values, Object.values(picked), { on: repeatOn, repeat })
     } catch (e) {
       setError(String(e))
       setStarting(false)
@@ -159,7 +152,6 @@ export default function WorkflowPanel({
   )
 }
 
-// The method, steps and limitations, closed until asked for.
 function HowItWorks({ how }: { how: Workflow['how_it_works'] }) {
   return (
     <details className="group mt-4 text-sm">
@@ -216,8 +208,7 @@ function Field({
   autoFocus: boolean
   onChange: (name: string, value: string, file?: Picked) => void
 }) {
-  // A label activates its first control when clicked: not wanted for the
-  // file input's buttons or a dropdown's menu.
+  // A div: a <label> would forward clicks to its first control.
   const Wrapper = input.type === 'file' || input.options ? 'div' : 'label'
   return (
     <Wrapper className="block">
@@ -252,8 +243,7 @@ function Field({
   )
 }
 
-// A spreadsheet input: upload one from the computer, or choose one already in
-// the app. The value is the name it will have in the project.
+// A file input: a local upload or an existing app file. The value is its name in the project.
 function FileField({
   input,
   value,
@@ -328,8 +318,7 @@ function FileField({
   )
 }
 
-// A workflow turn's question: the workflow and the inputs it ran with, in
-// place of the long prompt, with a way to change them and run it again.
+// A workflow turn's question: the workflow and its inputs, with an edit-and-rerun action.
 export function ParameterSummary({
   run,
   workflow,

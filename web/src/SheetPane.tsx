@@ -16,15 +16,11 @@ import type { Flush } from './DocumentPane'
 import { CheckIcon, ChevronIcon, CrossIcon, DownloadIcon, MaximizeIcon, MinimizeIcon } from './Icons'
 import { applyOp, cellName, columnLetters, parseClipboard, type Sheet, type SheetOp } from './sheetOps'
 
-// A CSV or Excel file open beside the chat, as a grid: click a cell and type,
-// paste a block copied from a spreadsheet, insert and delete rows and
-// columns. Every edit becomes an operation (sheetOps.ts) that is applied here
-// at once and saved shortly after; the server changes only those cells, so
-// an Excel file keeps its formulas, formatting and other sheets.
+// A CSV or Excel file as an editable grid. Edits become operations
+// (sheetOps.ts), applied locally and autosaved.
 //
-// When the agent has proposed changes, the grid shows the file as it would
-// be, with the changed cells marked, and a list of the changes to accept or
-// reject one by one.
+// With a pending proposal: a preview with changed cells marked, and a list of
+// changes to accept or reject.
 
 type GridRow = { r: number; cells: string[] } // r: the row's index, from 0
 type Status = 'saved' | 'saving' | 'unsaved' | 'failed' | 'changed'
@@ -56,7 +52,7 @@ export default function SheetPane({
   doc: DocRef
   download: string | null
   conversationId: string
-  locked: boolean // the agent is answering: no editing meanwhile
+  locked: boolean // read-only while the agent is answering
   proposal: SheetProposal | null
   refresh: number // bumped after each agent turn: reload if the file changed
   flushRef: React.RefObject<Flush | null>
@@ -64,7 +60,7 @@ export default function SheetPane({
   onClose: () => void
   maximized: boolean
   onToggleMaximize: () => void
-  backLabel?: string // set in a project: onClose goes back to this list instead of closing
+  backLabel?: string // in a project: onClose returns to the file list
 }) {
   const [generation, setGeneration] = useState(0)
   const key = `${JSON.stringify(doc)}:${generation}`
@@ -72,8 +68,8 @@ export default function SheetPane({
   const [sheets, setSheets] = useState<Sheet[]>([])
   const [current, setCurrent] = useState(0) // which sheet is showing
   const [status, setStatus] = useState<Status>('saved')
-  const base = useRef<string | null>(null) // the version our edits are made on
-  const pending = useRef<SheetOp[]>([]) // edits not yet saved
+  const base = useRef<string | null>(null)
+  const pending = useRef<SheetOp[]>([])
   const timer = useRef<number | null>(null)
   const saving = useRef<Promise<void>>(Promise.resolve())
   const stale = useRef(false)
@@ -101,7 +97,7 @@ export default function SheetPane({
     }
   }, [doc, key])
 
-  // After an agent turn the file may have changed: reload unless edits are waiting.
+  // After an agent turn, reload unless edits are pending.
   useEffect(() => {
     if (refresh === 0) return
     getSheet(doc).then(
@@ -112,7 +108,7 @@ export default function SheetPane({
     )
   }, [refresh, doc])
 
-  // One save at a time, each built on the version the previous one returned.
+  // Saves are serialized, each on the version the previous one returned.
   function save(): Promise<void> {
     if (timer.current !== null) {
       clearTimeout(timer.current)
@@ -132,7 +128,7 @@ export default function SheetPane({
           setStatus('changed')
           return
         }
-        pending.current = [...batch, ...pending.current] // keep them: try again
+        pending.current = [...batch, ...pending.current] // retried
         setStatus(e instanceof AgentBusy ? 'unsaved' : 'failed')
       }
     })
@@ -148,7 +144,7 @@ export default function SheetPane({
     flushRef.current = flush
     return () => {
       if (flushRef.current === flush) flushRef.current = null
-      void saveRef.current() // closing or switching files: keep the last edits
+      void saveRef.current() // unmount saves pending edits
     }
   }, [flushRef])
 
@@ -275,7 +271,7 @@ function SaveStatus({ status }: { status: Status }) {
 
 // ---- The grid ------------------------------------------------------------------------
 
-// The cell editor: starts from the formula, if the cell has one.
+// Edits the formula when the cell has one.
 function CellEditor({
   row,
   column,
@@ -323,7 +319,7 @@ function Grid({
   const sheet = sheets[current]
   const [active, setActive] = useState<{ r: number; c: number | null } | null>(null)
 
-  // One spare row and column to type into: setting a cell there extends the sheet.
+  // One spare row and column; setting a cell there extends the sheet.
   const width = Math.max(...sheet.rows.map((row) => row.length), 0) + 1
   const rows: GridRow[] = useMemo(
     () => Array.from({ length: sheet.rows.length + 1 }, (_, r) => ({ r, cells: sheet.rows[r] ?? [] })),
@@ -419,12 +415,11 @@ function Grid({
           </span>
         </div>
       )}
-      {/* As tall as its rows (header, rows, a horizontal scrollbar), and no
-          taller than the pane: the sheet tabs then sit right under it. */}
+      {/* Height fits the rows (capped by the pane): tabs sit right under the grid. */}
       <div className="min-h-0" style={{ height: (rows.length + 1) * 30 + 18 }}>
         <DataGrid
           key={sheet.name}
-          // Inline: the grid's own stylesheet sets a 350px height that a class can't override.
+          // Inline style: overrides react-data-grid's 350px block-size.
           style={{ blockSize: '100%' }}
           className="rdg-light sheet-grid"
           aria-label={sheet.name}
@@ -457,10 +452,10 @@ function Grid({
             const c = Number(column.key)
             const block = parseClipboard(event.clipboardData.getData('text/plain'))
             event.preventDefault()
-            // A block copied from a spreadsheet fills cells down and to the right.
+            // A pasted block fills down and to the right.
             const ops = block.flatMap((cells, i) => cells.map((value, j) => set(row.r + i, c + j, value)))
             onEdit?.(ops)
-            return row // already applied above
+            return row
           }}
         />
       </div>

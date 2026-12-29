@@ -1,27 +1,21 @@
-// An interactive chart: a Vega-Lite spec (outputs/<name>.vl.json) written by
-// the agent's code in the sandbox, drawn with vega-embed.
+// A Vega-Lite spec (outputs/<name>.vl.json) rendered with vega-embed.
 //
-// The spec is untrusted, so it is drawn with these limits:
-//  - expressions are interpreted, never compiled (no eval / new Function);
-//  - the only URLs it may load are our map shapes, geo/*.json -> /geo/...
-//    (data must be inside the spec); images and links elsewhere fail too;
-//  - no "Open in Vega Editor" or "View source" (they post the data to
-//    another site or open new windows); only PNG/SVG download;
-//  - options a spec could carry for vega-embed (usermeta.embedOptions) are dropped.
-//
-// Loaded lazily (see App.tsx): vega is large, and only needed once a chart appears.
+// Security: the spec is untrusted.
+//  - expressions are interpreted (no eval / new Function);
+//  - the loader fetches only geo/*.json map shapes (-> /geo/...);
+//  - the editor and source actions are disabled; only PNG/SVG export;
+//  - usermeta.embedOptions is dropped.
 import { useEffect, useRef, useState } from 'react'
 import embed, { type Config, type Result, type VisualizationSpec } from 'vega-embed'
 import { loader } from 'vega'
 import { expressionInterpreter } from 'vega-interpreter'
 import { DownloadIcon } from './Icons'
-// The look every chart shares; chartkit puts the same file into new specs.
+// Shared with chartkit.
 import theme from '../../sandbox/chart_theme.json'
 
-const MAX_BYTES = 5_000_000 // the same limit as chartkit.save_chart
+const MAX_BYTES = 5_000_000 // same as chartkit.MAX_BYTES
 const GEO_URL = /^geo\/([a-z-]+\.json)$/
 
-// Fetches only our map shapes; any other URL is refused.
 function safeLoader() {
   const base = loader()
   base.sanitize = async (uri: string) => {
@@ -32,9 +26,8 @@ function safeLoader() {
   return base
 }
 
-// Every data source URL in the spec ({"data": {"url": ...}} at any depth, as in
-// layers and lookups). The loader would refuse the others anyway, but quietly
-// (an empty chart); checking first gives a clear error.
+// Every data URL in the spec, at any depth. Checked up front for a clear error
+// (the loader would refuse them silently).
 function dataUrls(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap(dataUrls)
   if (typeof value !== 'object' || value === null) return []
@@ -77,7 +70,7 @@ export default function ChartView({ url, name }: { url: string; name: string }) 
           actions: { export: true, source: false, compiled: false, editor: false },
           downloadFileName: name,
           tooltip: { theme: 'light' },
-          // For charts saved before the theme existed; a spec's own config wins.
+          // For specs without the theme; the spec's own config takes precedence.
           config: { ...(theme as Config), background: 'transparent' },
         })
       })
@@ -90,7 +83,7 @@ export default function ChartView({ url, name }: { url: string; name: string }) 
       })
     return () => {
       cancelled = true
-      result?.finalize() // stops timers and listeners
+      result?.finalize()
     }
   }, [url, name])
 

@@ -3,22 +3,22 @@ import { type Industry, type Project, getProject, updateProject } from './api'
 import { FolderIcon } from './Icons'
 import { IndustryIcon } from './IndustriesPage'
 
-// A project's home page: its name, an input box that starts a chat in it,
-// its instructions, and its chats, the most recently used first.
-// (The input box comes from App, which owns everything about chats; the
-// project's files are in the Files pane beside this page, also App's.)
+// A project's page: name, composer (from App), instructions, and chats by
+// last use.
 export default function ProjectPage({
   projectId,
   composer,
   onOpenChat,
   onRenamed,
   industries,
+  version,
 }: {
   projectId: string
+  version: number // bumped when the project changes elsewhere
   composer: ReactNode
   onOpenChat: (conversationId: string) => void
-  onRenamed: () => void // so the sidebar shows the new name
-  industries: Industry[] // to name the project's industry, if it has one
+  onRenamed: () => void
+  industries: Industry[]
 }) {
   const [project, setProject] = useState<Project | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -31,11 +31,10 @@ export default function ProjectPage({
     }
   }
 
-  // App gives each project its own ProjectPage (key={projectId}), so this
-  // only runs when the page opens.
+  // App keys this component by projectId; `version` reloads it.
   useEffect(() => {
     getProject(projectId).then(setProject, (e) => setError(String(e)))
-  }, [projectId])
+  }, [projectId, version])
 
   if (error) return <p className="m-auto text-sm text-red-600">{error}</p>
   if (!project) return null
@@ -94,7 +93,7 @@ export default function ProjectPage({
   )
 }
 
-// The project's name as a heading; click it to rename.
+// Click to rename.
 function ProjectName({ name, onSave }: { name: string; onSave: (name: string) => Promise<void> }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(name)
@@ -138,7 +137,6 @@ function ProjectName({ name, onSave }: { name: string; onSave: (name: string) =>
   )
 }
 
-// Text added to the agent's instructions in every chat of the project.
 function Instructions({ text, onSave }: { text: string; onSave: (text: string) => Promise<void> }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(text)
@@ -188,8 +186,7 @@ function Instructions({ text, onSave }: { text: string; onSave: (text: string) =
   )
 }
 
-// When a chat was last used: "Today", "Yesterday", "Dec 3", or "Mar 4, 2025"
-// for an earlier year.
+// "Today", "Yesterday", "Dec 3", or "Mar 4, 2025" for an earlier year.
 function activityDate(seconds: number): string {
   const date = new Date(seconds * 1000)
   const startOfToday = new Date()

@@ -15,6 +15,10 @@ import {
   anyFileUrl,
   createConversation,
   createProject,
+  deleteConversation,
+  deleteProject,
+  renameConversation,
+  updateProject,
   fileUrl,
   getConversation,
   docName,
@@ -61,21 +65,18 @@ import FilesPane from './FilesPane'
 import ProjectPage from './ProjectPage'
 import ScheduledPage, { ScheduleOffer } from './ScheduledPage'
 import Resizable from './Resizable'
+import SidebarItem from './SidebarItem'
 import { Progress } from './ToolCard'
 import WorkflowPanel, { type Draft, type Picked, type RepeatChoice, ParameterSummary } from './WorkflowPanel'
 
-// vega is large: load it only when the first chart appears.
+// Lazy chunks: vega, the editor and the grid.
 const ChartView = lazy(() => import('./ChartView'))
-// The editor too: only when a document is opened.
 const DocumentPane = lazy(() => import('./DocumentPane'))
-// And the grid, for CSV and Excel files.
 const SheetPane = lazy(() => import('./SheetPane'))
 
-// The conversation on screen. `conversationId` is null for a new conversation
-// that has no question yet (it is created on the server at the first one).
-// `projectId`: the project it belongs to (or will be started in), else null.
-// `busy`: a turn is running. `live`: and this page is receiving its stream
-// (so it can show text as it arrives, and a Stop button).
+// The conversation on screen. `conversationId` is null until the server
+// creates it (first question or upload). `projectId`: its project, or null.
+// `busy`: a turn is running. `live`: this page is receiving its stream.
 type State = {
   conversationId: string | null
   projectId: string | null
@@ -85,12 +86,11 @@ type State = {
 }
 
 type Action =
-  | { type: 'open'; conversation: Conversation } // show a conversation loaded from the server
-  | { type: 'new'; projectId: string | null } // an empty page for a new conversation
+  | { type: 'open'; conversation: Conversation }
+  | { type: 'new'; projectId: string | null }
   | { type: 'ask'; question: string; files: string[]; workflow?: WorkflowRun }
   | { type: 'event'; event: AgentEvent }
 
-// All changes to the page's state happen here, one action at a time.
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'open': {
@@ -110,7 +110,6 @@ function reducer(state: State, action: Action): State {
         live: true,
       }
     case 'event': {
-      // Add the event to the latest turn (copying, never changing in place).
       const turns = [...state.turns]
       const last = turns[turns.length - 1]
       turns[turns.length - 1] = { ...last, events: addEvent(last.events, action.event) }
@@ -122,10 +121,8 @@ function reducer(state: State, action: Action): State {
   }
 }
 
-// Streamed text arrives in many small text_deltas: join them into one, so it
-// shows (and re-renders) as one growing block. The final answer is the same
-// text again, so it replaces the streamed copy. (record() in server.py does
-// exactly the same, so a replayed conversation looks like the live one.)
+// Consecutive text_deltas are merged; the final answer replaces the streamed
+// copy. Must match record() in server.py.
 function addEvent(events: AgentEvent[], event: AgentEvent): AgentEvent[] {
   const last = events[events.length - 1]
   if (last?.type === 'text_delta' && event.type === 'text_delta') {
@@ -137,14 +134,11 @@ function addEvent(events: AgentEvent[], event: AgentEvent): AgentEvent[] {
   return [...events, event]
 }
 
-// What's open lives in the address, so reloading the page reopens it:
-// #<conversation id>, #project/<project id> for a project's page, #files for
-// the Files page, #workflows for the Workflows tab, #workflow/<id> for a
-// workflow being set up, and #industries for the landing page (where the user
-// chooses an industry). An old #industries/<id> address chooses that industry.
-// replaceState changes the address without reloading.
-// Where a workflow panel's Repeat task card starts: the project's schedule of
-// the workflow if it has one, else off with the workflow's suggested timing.
+// Addresses: #<conversation id>, #project/<id>, #files, #workflows,
+// #workflow/<id>, #scheduled[/<id>], #industries (landing page). A legacy
+// #industries/<id> selects that industry.
+// The Repeat task card's initial state: the project's schedule of the workflow,
+// else off with the workflow's suggested timing.
 function repeatStart(workflow: Workflow, existing?: Schedule): Draft['schedule'] {
   return existing
     ? { id: existing.id, repeat: existing.repeat, enabled: existing.enabled }
@@ -160,25 +154,21 @@ const INDUSTRY_ADDRESS = /^#industries(?:\/([\w-]+))?$/
 const FILES_ADDRESS = '#files'
 const WORKFLOWS_ADDRESS = '#workflows'
 const WORKFLOW_ADDRESS = /^#workflow\/([\w-]+)$/
-const SCHEDULED_ADDRESS = /^#scheduled(?:\/[0-9a-f]+)?$/ // the list, or one schedule
+const SCHEDULED_ADDRESS = /^#scheduled(?:\/[0-9a-f]+)?$/
 
-// The industry the user works in: named by an old #industries/<id> address,
-// else the one chosen last (kept in the browser), else none yet.
+// From a legacy #industries/<id> address, else localStorage.
 function initialIndustry(): string | null {
   const named = location.hash.match(INDUSTRY_ADDRESS)?.[1]
   if (named) localStorage.setItem('industry', named)
   return named ?? localStorage.getItem('industry')
 }
 
-// The landing page shows first when the address asks for it, or on a first
-// visit (no industry yet) to the plain address. A link to a chat, project or
-// the Files page opens it directly.
+// The landing page shows for #industries, or for the bare address with no saved industry.
 function initialLanding(): boolean {
   return location.hash === '#industries' || (localStorage.getItem('industry') === null && !location.hash)
 }
 
-// The first state: a project's page if the address names one, else an empty
-// page (a conversation in the address is loaded by the first effect).
+// A conversation in the address is loaded by the first effect.
 function initialState(): State {
   const projectId = location.hash.match(PROJECT_ADDRESS)?.[1] ?? null
   return { conversationId: null, projectId, turns: [], busy: false, live: false }
@@ -189,36 +179,26 @@ export default function App() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([])
   const [projects, setProjects] = useState<ProjectSummary[]>([])
   const [industries, setIndustries] = useState<Industry[]>([])
-  // The industry whose workspace this is, and whether the landing page (choose
-  // an industry) covers the whole screen instead.
   const [industryId, setIndustryId] = useState<string | null>(initialIndustry)
   const [landing, setLanding] = useState(initialLanding)
-  // The Files page is on screen (every file, in every project and chat).
   const [filesPage, setFilesPage] = useState(() => location.hash === FILES_ADDRESS)
-  // The Workflows tab is on screen; or a workflow is being set up (its
-  // configuration panel replaces the empty chat).
+  // A workflow being set up: its panel replaces the empty chat.
   const [workflowsPage, setWorkflowsPage] = useState(() => location.hash === WORKFLOWS_ADDRESS)
   const [draft, setDraft] = useState<Draft | null>(null)
-  // The Scheduled tab is on screen; and every schedule (also for the offer
-  // to schedule a workflow run once it ends).
   const [scheduledPage, setScheduledPage] = useState(() => SCHEDULED_ADDRESS.test(location.hash))
   const [schedules, setSchedules] = useState<Schedule[]>([])
-  // The document open in the side pane, if any; the agent's changes waiting
-  // for review in this chat; and a counter bumped after each turn, so the
-  // pane reloads a document the agent's code may have rewritten.
+  // `docGeneration` is bumped after each turn: the pane reloads a changed file.
   const [doc, setDoc] = useState<DocRef | null>(null)
-  // The document maximized over the conversation, if it is the open one.
   const [maximizedDoc, setMaximizedDoc] = useState<DocRef | null>(null)
   const [proposals, setProposals] = useState<Proposal[]>([])
   const [docRefresh, setDocRefresh] = useState(0)
-  // Bumped when the project's files may have changed (a turn ended, or a
-  // "Save to project" click), so the Files pane reloads its list.
+  // Bumped when the project's files may have changed.
   const [filesRefresh, setFilesRefresh] = useState(0)
-  // In a project, the Files pane: maximized over the page or chat, and whether
-  // it is collapsed to a rail, remembered separately for the project page
-  // (open at first) and its chats (collapsed at first, to leave room).
+  // Bumped when a project is renamed from the sidebar: the project page reloads.
+  const [projectsVersion, setProjectsVersion] = useState(0)
+  // The project Files pane: collapsed state is kept separately for the project
+  // page (open by default) and its chats (collapsed by default).
   const [maximizedFiles, setMaximizedFiles] = useState(false)
-  // Which lists in the sidebar are open; closed ones are remembered.
   const [sections, setSections] = useState(() => ({
     projects: localStorage.getItem('sidebar.projects') !== 'closed',
     chats: localStorage.getItem('sidebar.chats') !== 'closed',
@@ -227,32 +207,24 @@ export default function App() {
     localStorage.setItem(`sidebar.${name}`, sections[name] ? 'closed' : 'open')
     setSections((s) => ({ ...s, [name]: !s[name] }))
   }
-  // The side pane's width in px, set by dragging its edge (null: the default).
-  // One width for every pane, remembered across reloads.
+  // Pane and sidebar widths in px (null: default), persisted.
   const [paneWidth, setPaneWidth] = useStoredWidth('paneWidth')
-  // The sidebar's width, also set by dragging (its right edge).
   const [sidebarWidth, setSidebarWidth] = useStoredWidth('sidebarWidth')
   const [filesCollapsed, setFilesCollapsed] = useState(() => ({
     page: localStorage.getItem('filesPane.page') === 'collapsed',
     chat: localStorage.getItem('filesPane.chat') !== 'open',
   }))
-  // Saves the pane's unsaved edits (set by the pane while it is open).
+  // Set by the open pane: saves its pending edits.
   const flushDoc = useRef<Flush | null>(null)
 
-  // Refs: values the code checks later, which don't need to redraw the page.
-  // - selected: the conversation the user picked last. A slow response for an
-  //   earlier pick must not replace it.
-  // - streaming: the conversation whose live stream this page is showing.
-  //   Switching away stops showing it, but the turn keeps running on the
-  //   server (it isn't cancelled) and its events are still recorded there.
+  // selected: the last picked conversation; stale responses are ignored.
+  // streaming: the conversation this page is streaming. Switching away stops
+  // rendering the stream; the turn continues on the server.
   const selected = useRef<string | null>(null)
   const streaming = useRef<string | null>(null)
-  // Cancels the request this page is streaming (the Stop button).
   const stopper = useRef<AbortController | null>(null)
-  // A new conversation being created (see ensureConversation).
   const creating = useRef<Promise<string> | null>(null)
-  // Changing it gives a fresh, empty input box: done when the user switches
-  // conversations, so text and files never carry over to another one.
+  // Changing it remounts the composer (cleared on conversation switch).
   const [composerKey, setComposerKey] = useState(0)
   function switchTo(id: string | null) {
     setComposerKey((k) => k + 1)
@@ -267,26 +239,22 @@ export default function App() {
     newConversation(projectId)
   }
   function openFiles() {
-    newConversation() // leave the chat (a running turn goes on)
+    newConversation()
     setAddress('files')
     setFilesPage(true)
   }
-  // The landing page chose an industry, or the sidebar's switcher did: its
-  // workspace opens on a new chat.
   function chooseIndustry(id: string) {
     localStorage.setItem('industry', id)
     setIndustryId(id)
     setLanding(false)
     switchTo(null)
   }
-  // "All industries": back to the landing page.
   function showLanding() {
     switchTo(null)
     setAddress('industries')
     setLanding(true)
   }
-  // An item opened from another industry (a link, the Files page): switch
-  // to its industry so the sidebar matches. Items without one change nothing.
+  // Switch to an opened item's industry, if it has one.
   function adoptIndustry(id: string | null | undefined) {
     if (!id) return
     localStorage.setItem('industry', id)
@@ -296,7 +264,6 @@ export default function App() {
   const refreshSchedules = useCallback(async () => {
     setSchedules(await listSchedules().catch(() => []))
   }, [])
-  // The Scheduled tab; given an id, with that schedule open.
   function openScheduled(id?: string | null) {
     setComposerKey((k) => k + 1)
     setFilesPage(false)
@@ -305,8 +272,7 @@ export default function App() {
     setScheduledPage(true)
     refreshSchedules()
   }
-  // A workflow's panel set up to schedule it: a new schedule (in a new
-  // project), or, given one, that schedule with its inputs and timing.
+  // The workflow panel in save-only mode: a new schedule, or the given one.
   function openScheduleDraft(workflow: Workflow, schedule?: Schedule) {
     setComposerKey((k) => k + 1)
     setFilesPage(false)
@@ -324,9 +290,8 @@ export default function App() {
       saveOnly: true,
     })
   }
-  // Save the panel's schedule: create it (the server makes its project) or
-  // change it. Chosen files go into its project, where its runs find them.
-  // The switch off saves it paused.
+  // Create or update the panel's schedule; chosen files go into its project.
+  // Saved paused when the switch is off.
   async function saveSchedule(run: Draft, values: Record<string, string>, picked: Picked[], choice: RepeatChoice) {
     const { workflow } = run
     const industryOf = industries.find((i) => i.workflows.some((w) => w.id === workflow.id))
@@ -352,9 +317,8 @@ export default function App() {
     setAddress('workflows')
     setWorkflowsPage(true)
   }
-  // A workflow's configuration panel, in a new chat. values and projectId:
-  // a rerun of an earlier run, with its inputs, in its project; its Repeat
-  // task card then shows the project's schedule of the workflow, if any.
+  // A workflow's panel in a new chat. values and projectId: a rerun of an
+  // earlier run in its project.
   function openDraft(workflow: Workflow, values: Record<string, string> = {}, projectId: string | null = null) {
     setComposerKey((k) => k + 1)
     setFilesPage(false)
@@ -366,13 +330,9 @@ export default function App() {
     setDraft({ workflow, values, projectId, schedule: repeatStart(workflow, existing) })
   }
 
-  // Run: the server makes the project (a rerun: refills the one it ran in),
-  // then its new chat starts with the workflow's question, as if the user had
-  // typed it, and the inputs kept on the turn. Chosen files go into the
-  // project first, so the agent finds them.
-  // With the Repeat task switch on, it also runs on that schedule from now on
-  // (the project's schedule is created or updated); turned off, an existing
-  // schedule is paused.
+  // The server creates (or, for a rerun, refills) the project; chosen files are
+  // added; then a new chat asks the workflow's question. With Repeat task on,
+  // the project's schedule is created or updated; off, an existing one is paused.
   async function runWorkflow(run: Draft, values: Record<string, string>, picked: Picked[], choice: RepeatChoice) {
     if (!industry) return
     const { workflow } = run
@@ -394,8 +354,7 @@ export default function App() {
     ask(prompt, [], project_id, { industry: industry.id, id: workflow.id, title: workflow.title, inputs: values })
   }
 
-  // Files chosen in a workflow's panel go into its project. One already in
-  // the project stays; one from another project or chat is copied in.
+  // Files from other projects or chats are copied into the project.
   async function addFilesToProject(projectId: string, picked: Picked[]) {
     for (const choice of picked) {
       if (choice.kind === 'upload') await uploadProjectFile(projectId, choice.file)
@@ -420,7 +379,7 @@ export default function App() {
     setScheduledPage(false)
     // Only this chat's documents stay open.
     setDoc((d) => (d?.kind === 'chat' && d.conversationId === id ? d : null))
-    setMaximizedDoc(null) // a new page starts with the conversation in view
+    setMaximizedDoc(null)
     setMaximizedFiles(false)
     setProposals([])
     selected.current = id
@@ -434,13 +393,11 @@ export default function App() {
         adoptIndustry(conversation.industry)
       }
     } catch {
-      // e.g. the server restarted and forgot it (conversations live in memory)
       if (selected.current === id) newConversation()
     }
   }
 
-  // An empty page for a new chat: a loose one, or (with projectId) the
-  // project's page, where the first question starts a chat in the project.
+  // An empty chat, or (with projectId) the project's page.
   function newConversation(projectId: string | null = null) {
     setDraft(null)
     setWorkflowsPage(false)
@@ -457,7 +414,6 @@ export default function App() {
     dispatch({ type: 'new', projectId })
   }
 
-  // On first load: fill the sidebar, and reopen the conversation in the address.
   useEffect(() => {
     listConversations()
       .then(setConversations)
@@ -465,7 +421,6 @@ export default function App() {
     listProjects()
       .then((list) => {
         setProjects(list)
-        // Reloaded on #project/<id>: that project's industry is the one shown.
         adoptIndustry(list.find((p) => p.id === location.hash.match(PROJECT_ADDRESS)?.[1])?.industry)
       })
       .catch(() => {})
@@ -476,14 +431,13 @@ export default function App() {
     listIndustries()
       .then((list) => {
         setIndustries(list)
-        // Reloaded on #workflow/<id>: set it up again (blank).
         const current = localStorage.getItem('industry')
         const workflow = list.find((i) => i.id === current)?.workflows.find((w) => w.id === drafted)
         if (workflow) setDraft({ workflow, values: {}, projectId: null, schedule: repeatStart(workflow) })
       })
       .catch(() => {})
     const id = location.hash.slice(1)
-    if (/^#industries\/./.test(location.hash)) setAddress(null) // chosen: its workspace
+    if (/^#industries\/./.test(location.hash)) setAddress(null)
     const page =
       PROJECT_ADDRESS.test(location.hash) ||
       INDUSTRY_ADDRESS.test(location.hash) ||
@@ -494,9 +448,8 @@ export default function App() {
   }, [])
 
 
-  // When a chat opens or its turn ends: the agent's changes waiting for review.
-  // At the end of a turn, show the first one if the pane isn't already
-  // reviewing changes, and let the pane reload a document that changed.
+  // Load pending proposals when a chat opens or a turn ends; after a turn, open
+  // the first one unless the pane is already reviewing.
   const wasBusy = useRef(false)
   useEffect(() => {
     const id = state.conversationId
@@ -523,10 +476,7 @@ export default function App() {
     )
   }, [state.conversationId, state.busy])
 
-  // A turn that is running, but not streaming to this page (opened after a
-  // reload, or after switching away and back): check back every 1.5 seconds
-  // until it finishes. (Reattaching to the live stream would be smoother;
-  // polling is much simpler.)
+  // Poll a running turn this page isn't streaming, every 1.5 s.
   useEffect(() => {
     const id = state.conversationId
     if (!state.busy || id === null || streaming.current === id) return
@@ -537,21 +487,17 @@ export default function App() {
     return () => clearInterval(timer)
   }, [state.conversationId, state.busy])
 
-  // Keep the newest event in view: scroll down whenever the turns change.
   const bottom = useRef<HTMLDivElement>(null)
-  // Braces matter: an effect may only return a cleanup function, so don't
-  // return scrollIntoView's result.
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: 'smooth' })
   }, [state.turns])
 
-  // The open conversation's id. A new conversation only exists on the server
-  // once it is needed: at the first question, or the first file upload.
-  // inProject: start a new chat in this project now, whatever the page state
-  // says (a workflow run starts one before the page has redrawn).
+  // The open conversation's id, creating it on the server if needed.
+  // inProject: create it in this project regardless of page state (a workflow
+  // run calls this before the page re-renders).
   function ensureConversation(inProject?: string): Promise<string> {
     if (inProject === undefined && state.conversationId !== null) return Promise.resolve(state.conversationId)
-    // Several files picked at once all wait for the same new conversation.
+    // Concurrent callers share one creation request.
     const projectId = inProject ?? state.projectId
     creating.current ??= createConversation(projectId, industryId).then(
       (id) => {
@@ -563,7 +509,7 @@ export default function App() {
         return id
       },
       (error) => {
-        creating.current = null // let the next attempt try again
+        creating.current = null
         throw error
       },
     )
@@ -581,17 +527,16 @@ export default function App() {
     let id = state.conversationId
     let asked = false
     try {
-      await flushDoc.current?.() // the agent must read what the user sees
+      await flushDoc.current?.()
       id = await ensureConversation(inProject)
-      // The open document, by the path the agent uses. A project document
-      // opened on the project's page becomes this new chat's document.
+      // The open document by the agent's path (project/<name> in a project chat).
       let document: string | null = null
       if (doc?.kind === 'chat' && doc.conversationId === id) document = doc.path
       if (doc?.kind === 'project' && inProject === undefined && doc.projectId === state.projectId) {
         document = `project/${doc.name}`
         setDoc({ kind: 'chat', conversationId: id, path: document })
       }
-      streaming.current = id // before 'ask', so the polling effect skips it
+      streaming.current = id // before 'ask': the polling effect skips streamed conversations
       stopper.current = new AbortController()
       dispatch({ type: 'ask', question, files, workflow })
       asked = true
@@ -600,7 +545,7 @@ export default function App() {
       for await (const agentEvent of sendMessage(id, question, files, stopper.current.signal, document, workflow)) {
         if (first) {
           first = false
-          refreshList() // the server now has the question, i.e. the title
+          refreshList() // refresh titles
         }
         events.push(agentEvent)
         if (streaming.current === id) dispatch({ type: 'event', event: agentEvent })
@@ -609,13 +554,11 @@ export default function App() {
       const report = workflow && finalFiles(events).findLast((f) => /\.md$/i.test(f.path))
       if (report && streaming.current === id) setDoc({ kind: 'chat', conversationId: id, path: report.path })
     } catch (error) {
-      // Stop pressed, or: network failure, server down, 404 after a server
-      // restart, 409 ...
+      // Stop, network failure, or an HTTP error.
       const stopped = error instanceof DOMException && error.name === 'AbortError'
       const message = stopped ? 'Stopped.' : String(error)
       if (!asked) {
-        // Failed before the question was shown (e.g. the chat couldn't be
-        // created): show it now, so the error has a turn to appear under.
+        // Failed before the turn was added: add it to show the error.
         dispatch({ type: 'ask', question, files, workflow })
         dispatch({ type: 'event', event: { type: 'error', message } })
       } else if (streaming.current === id) {
@@ -624,11 +567,10 @@ export default function App() {
     } finally {
       if (streaming.current === id) streaming.current = null
       refreshList()
-      refreshSchedules() // the agent may have changed one
+      refreshSchedules()
     }
   }
 
-  // Shown in the input box of a project's page.
   const projectName =
     state.projectId && state.turns.length === 0 ? projects.find((p) => p.id === state.projectId)?.name : undefined
 
@@ -680,21 +622,19 @@ export default function App() {
 
   function closeDoc() {
     setDoc(null)
-    setMaximizedDoc(null) // reopened, it starts beside the conversation again
+    setMaximizedDoc(null)
     setMaximizedFiles(false)
-    setFilesRefresh((n) => n + 1) // an edit changed its size and date in the file lists
+    setFilesRefresh((n) => n + 1)
   }
 
   function openDocument(path: string) {
     if (state.conversationId) setDoc({ kind: 'chat', conversationId: state.conversationId, path })
   }
 
-  // The pane on the right, or nothing: the open document or sheet, else (in
-  // a project) the project's Files. Its download link points at the file itself.
+  // The right pane: the open document or sheet, else (in a project) its Files.
   let pane = null
-  // The pane's frame: the whole main area when maximized; else a width set by
-  // dragging its left edge (default: 46%, at most 760 px), always leaving
-  // 360 px for the page beside it, even when the window gets narrower.
+  // Maximized: the whole main area. Else draggable (default 46%, max 760 px),
+  // leaving at least 360 px beside it.
   const frame = (content: ReactNode) =>
     maximized ? (
       <div className="h-full min-w-0 flex-1">{content}</div>
@@ -763,8 +703,7 @@ export default function App() {
         }}
         maximized={maximized}
         onToggleMaximize={() => setMaximizedFiles(!maximized)}
-        // In a chat, a project file opens as the chat's project/<name>, so
-        // the agent can be asked to edit it too.
+        // In a chat, a project file opens as project/<name>, editable by the agent.
         onOpenDocument={(name) =>
           setDoc(
             conversationId && state.turns.length > 0
@@ -778,19 +717,16 @@ export default function App() {
     pane = collapsed ? <div className="h-full w-11 shrink-0">{files}</div> : frame(files)
   }
 
-  // The current industry's projects and chats. Every chat, project and
-  // schedule belongs to one industry, and is listed there only.
   const industry = industries.find((i) => i.id === industryId)
   const inIndustry = (item: { industry?: string | null }) => item.industry === industryId
   const sidebarProjects = projects.filter(inIndustry)
-  // Chats in a project are listed on the project's page, not here.
+  // Project chats are listed on the project page.
   const looseChats = conversations.filter((c) => !c.project_id && inIndustry(c))
   // The workflow a turn ran (from any industry), if it still exists.
   const findWorkflow = (run?: WorkflowRun) =>
     run && industries.find((i) => i.id === run.industry)?.workflows.find((w) => w.id === run.id)
 
-  // Under a workflow run that finished well (not itself a scheduled run): the
-  // offer to run it on a schedule, or, once there is one, what it is.
+  // Under a successful, unscheduled workflow run: the schedule offer.
   const scheduleOffer = (turn: Turn) => {
     const run = turn.workflow
     const workflow = findWorkflow(run)
@@ -800,7 +736,7 @@ export default function App() {
     const existing = schedules.find((s) => s.project_id === state.projectId && s.workflow_id === run.id)
     return (
       <ScheduleOffer
-        // Fresh when the saved schedule changes (loaded, saved, or changed elsewhere).
+        // Remounted when the saved schedule changes.
         key={JSON.stringify([state.projectId, existing?.id, existing?.enabled, existing?.repeat])}
         industryId={run.industry}
         workflow={workflow}
@@ -812,7 +748,7 @@ export default function App() {
     )
   }
 
-  // Before any workspace: choose an industry (also when the saved one is gone).
+  // Also shown when the saved industry no longer exists.
   if (landing || (industryId !== null && industries.length > 0 && !industry)) {
     return <IndustryLanding industries={industries} onChoose={chooseIndustry} />
   }
@@ -876,24 +812,34 @@ export default function App() {
             {sections.projects && (
               <>
                 <NewProjectButton
-                  onCreate={async (name) => {
-                    const id = await createProject(name, industryId)
+                  onCreate={async (name, instructions) => {
+                    const id = await createProject(name, industryId, instructions)
                     await refreshProjects()
                     openProject(id)
                   }}
                 />
                 {sidebarProjects.map((p) => (
-                  <button
+                  <SidebarItem
                     key={p.id}
-                    onClick={() => openProject(p.id)}
-                    title={p.name}
-                    className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${
-                      p.id === state.projectId ? 'bg-snowflake/20 text-white' : 'text-white/80 hover:bg-white/10 hover:text-white'
-                    }`}
-                  >
-                    <FolderIcon className="size-4 shrink-0 text-snowflake" />
-                    <span className="truncate">{p.name}</span>
-                  </button>
+                    label={p.name}
+                    icon={<FolderIcon className="size-4 shrink-0 text-snowflake" />}
+                    active={p.id === state.projectId}
+                    menuLabel="Project options"
+                    deleteTitle="Delete project?"
+                    deleteMessage={`"${p.name}" will be permanently deleted, with its chats, files and schedules.`}
+                    onOpen={() => openProject(p.id)}
+                    onRename={async (name) => {
+                      await updateProject(p.id, { name })
+                      await refreshProjects()
+                      setProjectsVersion((v) => v + 1)
+                    }}
+                    onDelete={async () => {
+                      await deleteProject(p.id)
+                      if (state.projectId === p.id) switchTo(null)
+                      await Promise.all([refreshProjects(), refreshList(), refreshSchedules()])
+                      setFilesRefresh((n) => n + 1)
+                    }}
+                  />
                 ))}
               </>
             )}
@@ -902,16 +848,25 @@ export default function App() {
             )}
             {sections.chats &&
               looseChats.map((c) => (
-                <button
+                <SidebarItem
                   key={c.id}
-                  onClick={() => switchTo(c.id)}
-                  title={c.title}
-                  className={`block w-full truncate rounded-lg px-3 py-2 text-left text-sm ${
-                    c.id === state.conversationId ? 'bg-snowflake/20 text-white' : 'text-white/80 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  {c.title}
-                </button>
+                  label={c.title}
+                  active={c.id === state.conversationId}
+                  menuLabel="Chat options"
+                  deleteTitle="Delete chat?"
+                  deleteMessage={`"${c.title}" will be permanently deleted, with its files.`}
+                  onOpen={() => switchTo(c.id)}
+                  onRename={async (title) => {
+                    await renameConversation(c.id, title)
+                    await refreshList()
+                  }}
+                  onDelete={async () => {
+                    await deleteConversation(c.id)
+                    if (state.conversationId === c.id) switchTo(null)
+                    await refreshList()
+                    setFilesRefresh((n) => n + 1)
+                  }}
+                />
               ))}
           </nav>
         </aside>
@@ -963,18 +918,17 @@ export default function App() {
               }
             />
           ) : state.turns.length === 0 && state.projectId ? (
-            // A project's page (key: a fresh page, and a fresh load, per project).
             <ProjectPage
               key={state.projectId}
               projectId={state.projectId}
+              version={projectsVersion}
               composer={composer}
               onOpenChat={(id) => switchTo(id)}
               onRenamed={refreshProjects}
               industries={industries}
             />
           ) : state.turns.length === 0 ? (
-            // The industry's workspace, on a new chat: the input box, then its
-            // prebuilt workflows (or, until it has some, example questions).
+            // New chat: the composer, then the industry's workflows (or example questions).
             <div className="flex-1 overflow-y-auto">
               <div className="mx-auto flex max-w-3xl flex-col items-center px-4 pt-[16vh] pb-12">
                 <h2 className="mb-8 text-3xl font-medium text-gray-800">What would you like to work on?</h2>
@@ -1010,10 +964,8 @@ export default function App() {
               </div>
             </div>
           ) : (
-            // A conversation with messages: they scroll, the input box stays at the bottom.
             <>
               {state.projectId && (
-                // Which project this chat is in, with a way back to the project's page.
                 <div className="flex min-w-0 items-center gap-1.5 px-5 py-3 text-sm text-gray-500">
                   <button
                     onClick={() => openProject(state.projectId!)}
@@ -1050,7 +1002,7 @@ export default function App() {
                   <div ref={bottom} />
                 </div>
               </div>
-              {/* The ::before strip fades messages out as they scroll under the box. */}
+              {/* ::before fades messages scrolling under the composer. */}
               <div className="relative mx-auto w-full max-w-3xl px-4 pb-3 before:pointer-events-none before:absolute before:inset-x-0 before:-top-8 before:h-8 before:bg-linear-to-t before:from-white">
                 {reviewBanner}
                 {composer}
@@ -1067,12 +1019,9 @@ export default function App() {
   )
 }
 
-// One turn: the question, one progress line for the agent's work (see
-// Progress), the answer, then the files it made: shown only once the turn is
-// over, each in its final version, so drafts never appear.
-// A workflow run shows its inputs instead of the question, its tool calls in
-// a live activity log, and its deliverables (reports, workbooks) before the
-// answer, which holds the key findings; charts follow.
+// One turn: the question, progress, the answer, then its files (shown once the
+// turn is over). A workflow run shows its inputs in place of the question, an
+// activity log, and its deliverables before the answer.
 function TurnView({
   turn,
   workflow,
@@ -1084,8 +1033,8 @@ function TurnView({
   after,
 }: {
   turn: Turn
-  after?: ReactNode // shown at the end (the offer to schedule a workflow run)
-  workflow?: Workflow // the workflow this turn ran, if it is a run
+  after?: ReactNode
+  workflow?: Workflow
   onEditParameters?: (workflow: Workflow) => void
   conversationId: string
   inProject: boolean
@@ -1147,14 +1096,13 @@ function TurnView({
       {turn.events.map((event, i) => {
         switch (event.type) {
           case 'text_delta':
-            // Notes Claude wrote before a later step are working notes, not the
-            // answer: the progress line already says what it is doing.
+            // Text before a later tool call is hidden (working notes).
             if (i < lastTool) return null
             return <Markdown key={i} text={event.text} conversationId={conversationId} />
           case 'answer':
             return <Markdown key={i} text={event.text} conversationId={conversationId} />
           case 'error':
-            // A stop is something the user chose: say so quietly, not in red.
+            // Stop is shown in gray.
             if (event.message.startsWith('Stopped')) {
               return (
                 <p key={i} className="text-sm text-gray-400 italic">
@@ -1168,7 +1116,7 @@ function TurnView({
               </p>
             )
           default:
-            return null // tool steps are in Progress; done shows nothing
+            return null
         }
       })}
       {finished && artifacts(turn.workflow ? 'rest' : undefined)}
@@ -1177,26 +1125,21 @@ function TurnView({
   )
 }
 
-// Every file the turn's tools made, once each, with the id of the last tool
-// call that wrote it (its version: a redrawn chart gets a fresh URL).
+// Each file the turn's tools made, with the id of the last call that wrote it.
 function finalFiles(events: AgentEvent[]): { path: string; version: string }[] {
   const latest = new Map<string, string>()
   for (const event of events) {
     if (event.type !== 'tool_end') continue
     for (const path of event.artifacts) {
-      latest.delete(path) // keep the order in which files were last written
+      latest.delete(path) // ordered by last write
       latest.set(path, event.id)
     }
   }
   return [...latest].map(([path, version]) => ({ path, version }))
 }
 
-// Interactive charts and pictures shown inline; any other file as a download
-// link. In a project chat, each one gets a "Save to project" button.
-// A chart (x.vl.json) comes with a picture of itself (x.png, for the agent and
-// for thumbnails): the chat shows only the chart, and saving it saves both.
-// only: 'deliverables' (reports and tables, a workflow's centerpiece) or
-// 'rest' (everything else); all of them if not given.
+// Charts and pictures inline, other files as links. A chart's x.png is hidden.
+// only: 'deliverables' (reports and tables) or 'rest'; all if omitted.
 function Artifacts({
   files,
   only,
@@ -1235,8 +1178,7 @@ function Artifacts({
       )
     }
     if (isImage(path)) {
-      // "?v=<tool call id>": if a later turn overwrites chart.png, the browser
-      // sees a new URL and fetches the new picture instead of reusing the old.
+      // "?v=<tool call id>" busts the cache when a later turn overwrites the file.
       return (
         <figure key={path} className="space-y-1.5">
           <img src={`${url}?v=${version}`} alt={path} className="max-w-full rounded-xl border border-gray-200" />
@@ -1245,7 +1187,7 @@ function Artifacts({
       )
     }
     if (isDocument(path) || isSheet(path)) {
-      // A report or a table: a card that opens it in the side pane to read and edit.
+      // A report or table: a card that opens it in the side pane.
       return (
         <div key={path} className="space-y-1.5">
           <div
@@ -1302,7 +1244,6 @@ function Artifacts({
 type SaveStatus =
   { state: 'idle' } | { state: 'saving' } | { state: 'saved'; name: string } | { state: 'failed'; message: string }
 
-// Copies one artifact into the chat's project (the same as asking the agent).
 function SaveButton({ conversationId, path, onSaved }: { conversationId: string; path: string; onSaved: () => void }) {
   const [status, setStatus] = useState<SaveStatus>({ state: 'idle' })
 
@@ -1310,7 +1251,7 @@ function SaveButton({ conversationId, path, onSaved }: { conversationId: string;
     setStatus({ state: 'saving' })
     try {
       setStatus({ state: 'saved', name: await saveToProject(conversationId, path) })
-      onSaved() // the project's Files pane shows it now
+      onSaved()
     } catch (error) {
       setStatus({ state: 'failed', message: error instanceof Error ? error.message : String(error) })
     }
@@ -1343,8 +1284,7 @@ function SaveButton({ conversationId, path, onSaved }: { conversationId: string;
   )
 }
 
-// A sidebar list's heading: click it to show or hide the list. The chevron
-// shows on hover, and always while the list is hidden.
+// A collapsible sidebar heading. The chevron shows on hover and while collapsed.
 function SectionToggle({ name, open, onToggle }: { name: string; open: boolean; onToggle: () => void }) {
   return (
     <button
@@ -1360,7 +1300,7 @@ function SectionToggle({ name, open, onToggle }: { name: string; open: boolean; 
   )
 }
 
-// A width in px kept in localStorage under `key` (null: the default width).
+// A width in px persisted under `key` (null: default).
 function useStoredWidth(key: string): [number | null, (width: number | null) => void] {
   const [width, setWidth] = useState<number | null>(() => Number(localStorage.getItem(key)) || null)
   function change(next: number | null) {

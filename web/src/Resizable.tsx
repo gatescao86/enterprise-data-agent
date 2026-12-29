@@ -1,9 +1,7 @@
 import { type CSSProperties, type ReactNode, useRef } from 'react'
 
-// A frame whose width is changed by dragging one of its edges: the left edge
-// for the pane on the right, the right edge for the sidebar on the left.
-// Double-click the edge for the default width again (`width` null). The arrow
-// keys move a focused edge too, 24 px at a time.
+// A frame resized by dragging an edge. Double-click resets to the default
+// (`width` null); arrow keys move a focused edge 24 px.
 export default function Resizable({
   edge,
   width,
@@ -50,7 +48,6 @@ export default function Resizable({
         }}
         onPointerMove={(e) => {
           if (!e.currentTarget.hasPointerCapture(e.pointerId) || !frame.current) return
-          // The opposite edge stays put: the width is from it to the pointer.
           const box = frame.current.getBoundingClientRect()
           onWidth(clamp(edge === 'left' ? box.right - e.clientX : e.clientX - box.left))
         }}

@@ -9,9 +9,7 @@ The fund-ownership-analysis skill pulls three datasets with run_sql and then:
                      pd.read_parquet("data/prices.parquet"), top_n=20, months=24)
     fill_template(TEMPLATE, "outputs/TWLO fund ownership.xlsx", result["tables"], result["summary"])
 
-The same inputs always give the same tables: the rules live here, written once
-and tested (tests/test_ownershipkit.py), not re-invented in each chat.
-
+Deterministic: the same inputs give the same tables (tests/test_ownershipkit.py).
 Inputs (column names are matched case-insensitively):
   lines    one row per holding line of the stock's issuer (all asset types):
            adsh, ticker, investment_title, asset_type, balance_measure,
@@ -22,10 +20,9 @@ Inputs (column names are matched case-insensitively):
            the filing; 0 = holdings not loaded yet)
   prices   one row per trading day: date, close, close_adjusted, low, high
 
-Why the monthly series is a rolling panel: a fund's N-PORT is public for one
-month per fiscal quarter, so any single calendar month shows only about a third
-of the funds. Each month here uses every fund's latest disclosure from the last
-three months (asof_panel), and says how old it is.
+Monthly series are a rolling panel: N-PORT is public for one month per fiscal
+quarter, and each month uses every fund's latest disclosure from the last three
+months, with its age (asof_panel).
 """
 
 import re
@@ -96,9 +93,9 @@ def month_end(dates: pd.Series) -> pd.Series:
 def pick_filings(filings: pd.DataFrame) -> pd.DataFrame:
     """One filing per fund and month: the latest accepted, original or amendment.
 
-    An N-PORT amendment restates the whole report, so it replaces the original
-    (it is not added to it). `amended` says an amendment was chosen;
-    `has_lines` that its holdings are loaded (line_count > 0).
+    An N-PORT amendment restates the whole report and replaces the original.
+    `amended`: an amendment was chosen; `has_lines`: holdings are loaded
+    (line_count > 0).
     """
     f = lower(filings)
     f["reported_date"] = pd.to_datetime(f["reported_date"])
@@ -149,8 +146,8 @@ def fund_positions(lines: pd.DataFrame, chosen: pd.DataFrame) -> pd.DataFrame:
     """Each fund's position in every chosen filing whose holdings are loaded.
 
     Several lines of one filing are summed (lots, shares on loan). A filing
-    with holdings but no line of the stock is a position of 0: the evidence an
-    exit needs. Short shares are kept apart, never netted.
+    with holdings but no line of the stock is a position of 0 (evidence of an
+    exit). Short shares are kept separate from long shares.
     """
     eq = equity_lines(lines)
     eq = eq[eq["adsh"].isin(chosen["adsh"])]
@@ -182,8 +179,8 @@ def asof_panel(positions: pd.DataFrame, months, window: int = WINDOW) -> pd.Data
     """For each month, every fund's latest disclosure from the last `window`
     months, with its `age` in months (0 = reported that month).
 
-    A fund with no disclosure in the window is left out ("not current"): that
-    is not an exit.
+    A fund with no disclosure in the window is left out ("not current") and
+    does not count as an exit.
     """
     frames = []
     for m in [pd.Period(x, "M") for x in months]:
@@ -248,7 +245,7 @@ def classify_changes(
     change: new (0 -> >0), increased / reduced (beyond `threshold`, on
     split-adjusted shares), unchanged, exited (>0 -> 0: the later filing
     exists and lacks the stock), or "first in data" (nothing to compare).
-    Disclosures where both are 0 are dropped, and so is a first disclosure of 0.
+    Disclosures where both are 0 are dropped, as is a first disclosure of 0.
     """
     df = positions.sort_values(["series_id", "month"]).copy()
     if prices is not None and len(prices):
@@ -306,12 +303,11 @@ def stopped_reporting(
 
 def unit_check(lines: pd.DataFrame, chosen: pd.DataFrame, prices: pd.DataFrame) -> pd.DataFrame:
     """Implied price (value / shares) of each long equity line vs the day's
-    trading range. The range, not the close: the price table's close includes
-    after-hours trading, which can move far on an earnings day.
+    trading range (the close includes after-hours trading).
 
     flag: ok, outlier (more than 10% outside the range), 1000x (off by about a
     thousand: a thousands-of-dollars unit slip), no price, no shares.
-    Values are never changed: flagged lines stay in the totals as filed.
+    Values are left as filed; flagged lines stay in the totals.
     """
     eq = equity_lines(lines)
     eq = eq[eq["payoff_profile"].fillna("").str.lower() != "short"]
@@ -503,7 +499,7 @@ def analyze(
         }
     )
 
-    # -- data quality: counted, never fixed
+    # -- data quality: counted, left as filed
     in_window = chosen[chosen["month"].isin(window)]
     flagged = units[units["flag"] != "ok"]
     flagged_now = now["adsh"].isin(flagged["adsh"])

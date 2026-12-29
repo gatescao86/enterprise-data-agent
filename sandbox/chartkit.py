@@ -10,12 +10,10 @@ writes two files:
   outputs/gas_prices.png      a static picture of the same chart, for checking
                               it (read_document) and for thumbnails
 
-Every chart gets the same look (fonts, colors, gridlines, marks) from
-chart_theme.json, put into the spec's config: so the picture matches the chat,
-and the chart's own config, if it sets one, still wins.
+chart_theme.json is merged into each spec's config; the chart's own config
+takes precedence.
 
-Maps use the shapes in /geo (read-only), referred to by a short URL that the
-browser also understands:
+Maps use the read-only shapes in /geo, by URLs the browser also resolves:
     alt.topo_feature("geo/us-states.json", "states")       ids like 'geoId/06'
     alt.topo_feature("geo/us-counties.json", "counties")   ids like 'geoId/06037'
     alt.topo_feature("geo/world-countries.json", "countries")  ids like 'country/USA'
@@ -30,10 +28,10 @@ import vl_convert
 
 OUTPUTS = Path("outputs")
 GEO = Path("/geo")
-MAX_BYTES = 5_000_000  # the chat refuses bigger specs: aggregate the data first
+MAX_BYTES = 5_000_000  # larger specs are rejected by the chat
 GEO_URL = re.compile(r"^geo/[a-z-]+\.json$")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _()-]{0,80}$")
-PNG_WIDTH = 640  # a picture has no container to fill
+PNG_WIDTH = 640  # fixed width for the PNG
 THEME = json.loads((Path(__file__).parent / "chart_theme.json").read_text())
 
 
@@ -76,7 +74,7 @@ def save_chart(chart, name: str) -> list[str]:
 
 
 def merged(base: dict, override: dict) -> dict:
-    """base with override on top, key by key at every level."""
+    """Deep merge: override's keys replace base's at every level."""
     result = dict(base)
     for key, value in override.items():
         both_dicts = isinstance(value, dict) and isinstance(result.get(key), dict)
@@ -95,7 +93,7 @@ def find_urls(node) -> list[str]:
 
 
 def picture_spec(spec: dict) -> dict:
-    """A copy for vl_convert, which has no network: map shapes inlined, fixed width."""
+    """A copy for offline vl_convert: map shapes inlined, fixed width."""
     picture = copy.deepcopy(spec)
 
     def inline(node):

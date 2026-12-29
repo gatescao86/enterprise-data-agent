@@ -39,8 +39,8 @@ def fill_template(
 ) -> str:
     """Fill the workbook template and save it as out_path.
 
-    A table's columns must be exactly its sheet's headers (a mismatch is an
-    error, never a silent reshuffle); its rows are written from row 2 down in
+    A table's columns must equal its sheet's headers (ValueError otherwise);
+    its rows are written from row 2 down in
     the sample row's style. Every table sheet needs a table, except the
     `optional` ones, which are removed when no table is given.
     """

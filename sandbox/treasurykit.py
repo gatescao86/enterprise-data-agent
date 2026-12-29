@@ -16,16 +16,16 @@ Inputs (column names are matched case-insensitively):
   events  structure changes of the bank: transaction_date, name_predecessor,
           category_predecessor, transformation_type
 
-The rules (why each is so: see the skill's reference.md):
+Rules (rationale in the skill's reference.md):
   - Dates: each quarter-end uses H.8's last Wednesday on or before it (<= 6
     days earlier); both sides are then end-of-period, unadjusted levels.
   - Year-over-year growth is the headline. The benchmark's is the Fed's
     break-adjusted growth compounded over the 12 months to the quarter-end
     month; growth from H.8 levels is shown beside it, and a gap over 1 point
     flags a benchmark break or timing effect.
-  - Quarter-over-quarter growth: unadjusted on both sides; shown, not judged.
+  - Quarter-over-quarter growth: unadjusted on both sides; shown without assessment.
   - Ratios use aligned levels on both sides.
-  - Growth of different frequencies is never compared.
+  - Growth is compared only at equal frequencies.
 """
 
 import pandas as pd
@@ -121,7 +121,7 @@ def h8_variables(group: str) -> dict[str, dict[str, str]]:
 
 def bank_metrics(rows: pd.DataFrame) -> pd.DataFrame:
     """The bank's metrics by quarter-end (USD). A metric is missing when any
-    Call Report variable it sums is missing: never filled in."""
+    Call Report variable it sums is missing."""
     df = lower(rows)
     df["date"] = pd.to_datetime(df["date"])
     wide = df.pivot_table(index="date", columns="variable", values="value", aggfunc="first")
@@ -199,8 +199,8 @@ def break_adjusted_yoy(rows: pd.DataFrame, group: str, dates) -> pd.DataFrame:
 def structure_changes(events: pd.DataFrame, bank: pd.DataFrame) -> pd.DataFrame:
     """Quarters touched by a structure change: an event (e.g. an acquired bank
     whose charter was discontinued) in the quarter, or quarterly asset growth
-    over 5% with no event ("possible structural change"). Flags, never
-    adjustments: the acquired banks' own histories are not in the data."""
+    over 5% with no event ("possible structural change"). Flags only; values
+    are not adjusted."""
     rows = []
     ev = lower(events) if events is not None and len(events) else pd.DataFrame()
     if len(ev):
@@ -247,7 +247,7 @@ def deviations(
         return [f"{c.quarter.date()} {c.detail.split(' (')[0]}" for c in hits.itertuples()]
 
     def base_note(q, key, span):
-        """Why growth from the level `span` quarters earlier can't be judged."""
+        """The reason growth from the level `span` quarters earlier can't be assessed, or None."""
         position = bank.index.get_loc(q)
         if position < span:
             return None
@@ -539,7 +539,7 @@ def analyze_internal(
 ) -> dict:  # fmt: skip
     """The internal balance sheet against H.8 at the file's own frequency:
     each date against H.8's last Wednesday on or before it, growth over the
-    same horizons on both sides (never weekly against quarterly), and the
+    same horizons on both sides, and the
     ratios. Returns the Internal benchmark and Mapping sheets and extra
     Sources & methodology rows."""
     wide, unmapped = apply_mapping(internal, mapping)

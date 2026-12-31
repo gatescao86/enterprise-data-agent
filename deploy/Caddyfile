@@ -1,0 +1,17 @@
+# HTTPS for the hosted demo, with automatic certificates. setup_vm.sh fills in
+# the domain. Headers marked ? are set only when the app hasn't set its own (file
+# downloads carry a stricter policy).
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy 127.0.0.1:8000 {
+		flush_interval -1 # stream answers (Server-Sent Events) as they're written
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		?X-Frame-Options DENY
+		?Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+		-Server
+	}
+}

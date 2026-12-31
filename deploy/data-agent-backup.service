@@ -1,0 +1,9 @@
+# One backup run (deploy/backup.sh), started by data-agent-backup.timer.
+[Unit]
+Description=Back up the data agent's database and workspace
+
+[Service]
+Type=oneshot
+User=agent
+EnvironmentFile=/etc/data-agent/env
+ExecStart=/opt/data-agent/deploy/backup.sh

@@ -1,0 +1,21 @@
+# The hosted demo's server (systemd). Caddy proxies HTTPS to 127.0.0.1:8000.
+# --proxy-headers: the client IP comes from Caddy's X-Forwarded-For (sign-in rate limits).
+[Unit]
+Description=Enterprise Data Agent
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+User=agent
+Group=agent
+WorkingDirectory=/opt/data-agent
+EnvironmentFile=/etc/data-agent/env
+ExecStart=/home/agent/.local/bin/uv run --no-sync uvicorn data_agent.server:app \
+  --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips 127.0.0.1
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

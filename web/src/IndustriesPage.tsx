@@ -1,6 +1,15 @@
 import { useState } from 'react'
 import type { Industry, Workflow } from './api'
-import { BankIcon, BriefcaseIcon, CheckIcon, ChevronIcon, GridIcon, HealthIcon, SearchIcon } from './Icons'
+import {
+  ArrowRightIcon,
+  BankIcon,
+  BriefcaseIcon,
+  CheckIcon,
+  ChevronIcon,
+  GridIcon,
+  HealthIcon,
+  SearchIcon,
+} from './Icons'
 
 // The industry landing page, the sidebar switcher and workflow cards (from industries.yaml).
 
@@ -20,10 +29,6 @@ export function IndustryIcon({ icon, className = 'size-10' }: { icon: string; cl
   )
 }
 
-function count(n: number, word: string) {
-  return `${n} ${word}${n === 1 ? '' : 's'}`
-}
-
 export function IndustryLanding({
   industries,
   onChoose,
@@ -32,21 +37,23 @@ export function IndustryLanding({
   onChoose: (industryId: string) => void
 }) {
   return (
-    <div className="h-screen overflow-y-auto bg-[#fbfbfb]">
-      <div className="mx-auto max-w-5xl px-6 pt-[12vh] pb-16">
-        <h1 className="text-center text-4xl font-medium tracking-tight text-gray-900">Choose your industry</h1>
-        <div className="mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="h-screen overflow-y-auto bg-[#f8f9fb]">
+      <div className="mx-auto max-w-6xl px-6 pt-[14vh] pb-16">
+        <h1 className="text-center text-5xl font-semibold tracking-tight text-gray-900">Choose your industry</h1>
+        <p className="mt-4 text-center text-lg text-gray-500">
+          An AI-powered professional workspace built on curated data.
+        </p>
+        <div className="mt-14 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {industries.map((industry) => (
             <button
               key={industry.id}
               onClick={() => onChoose(industry.id)}
-              className="flex flex-col items-start rounded-2xl border border-gray-200 bg-white p-6 text-left transition hover:-translate-y-0.5 hover:border-gray-300 hover:shadow-md"
+              className="group flex flex-col items-start rounded-2xl border border-gray-200 bg-white p-8 text-left transition hover:-translate-y-0.5 hover:border-gray-300 hover:shadow-md"
             >
-              <IndustryIcon icon={industry.icon} className="size-11" />
-              <h2 className="mt-5 text-lg font-medium text-gray-900">{industry.name}</h2>
-              <p className="mt-1 text-xs font-medium text-gray-400">
-                {industry.workflows.length ? count(industry.workflows.length, 'prebuilt workflow') : 'Workflows coming soon'}
-              </p>
+              <IndustryIcon icon={industry.icon} className="size-12" />
+              <h2 className="mt-6 text-xl font-semibold tracking-tight text-gray-900">{industry.name}</h2>
+              <p className="mt-3 flex-1 leading-relaxed text-gray-500">{industry.tagline}</p>
+              <ArrowRightIcon className="mt-6 size-5 self-end text-gray-500 transition group-hover:translate-x-0.5 group-hover:text-gray-900" />
             </button>
           ))}
         </div>

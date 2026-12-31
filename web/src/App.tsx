@@ -36,12 +36,18 @@ import {
   createSchedule,
   updateSchedule,
   saveToProject,
+  unsaveFromProject,
   sendMessage,
+  setDisabledSources as saveDisabledSources,
   startWorkflow,
   uploadProjectFile,
   uploadFile,
+  getMe,
+  type Me,
 } from './api'
+import { DemoNotice, LockedNotice, SignInPage, UserMenu } from './Account'
 import Composer from './Composer'
+import ContextBar from './ContextBar'
 import FileChip, { FileTile } from './FileChip'
 import {
   BookmarkIcon,
@@ -54,6 +60,7 @@ import {
   FilesIcon,
   FolderIcon,
   NewChatIcon,
+  SidebarIcon,
   WorkflowIcon,
 } from './Icons'
 import type { Flush } from './DocumentPane'
@@ -68,9 +75,13 @@ import Resizable from './Resizable'
 import SidebarItem from './SidebarItem'
 import { Progress } from './ToolCard'
 import WorkflowPanel, { type Draft, type Picked, type RepeatChoice, ParameterSummary } from './WorkflowPanel'
+import UsagePage from './UsagePage'
 
 // Lazy chunks: vega, the editor and the grid.
 const ChartView = lazy(() => import('./ChartView'))
+// Kept in step with ChartView's toolbar buttons (that module loads lazily).
+const TOOLBAR_BUTTON =
+  'grid size-8 place-items-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-800 disabled:opacity-40'
 const DocumentPane = lazy(() => import('./DocumentPane'))
 const SheetPane = lazy(() => import('./SheetPane'))
 
@@ -155,6 +166,17 @@ const FILES_ADDRESS = '#files'
 const WORKFLOWS_ADDRESS = '#workflows'
 const WORKFLOW_ADDRESS = /^#workflow\/([\w-]+)$/
 const SCHEDULED_ADDRESS = /^#scheduled(?:\/[0-9a-f]+)?$/
+const USAGE_ADDRESS = '#usage'
+
+// The data sources last turned off in an industry's chats.
+function storedSources(industryId: string | null): string[] {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(`dataSources.${industryId}`) ?? '[]')
+    return Array.isArray(stored) ? stored.filter((s) => typeof s === 'string') : []
+  } catch {
+    return []
+  }
+}
 
 // From a legacy #industries/<id> address, else localStorage.
 function initialIndustry(): string | null {
@@ -185,7 +207,17 @@ export default function App() {
   // A workflow being set up: its panel replaces the empty chat.
   const [workflowsPage, setWorkflowsPage] = useState(() => location.hash === WORKFLOWS_ADDRESS)
   const [draft, setDraft] = useState<Draft | null>(null)
+  // The data sources turned off in the open chat (see shownSources).
+  const [disabledSources, setDisabledSources] = useState<string[]>([])
   const [scheduledPage, setScheduledPage] = useState(() => SCHEDULED_ADDRESS.test(location.hash))
+  const [usagePage, setUsagePage] = useState(() => location.hash === USAGE_ADDRESS)
+  // Who is signed in, and whether a question can be asked (hosted mode).
+  const [me, setMe] = useState<Me | null>(null)
+  const refreshMe = useCallback(() => {
+    getMe()
+      .then(setMe)
+      .catch(() => setMe({ signed_in: true, hosted: false }))
+  }, [])
   const [schedules, setSchedules] = useState<Schedule[]>([])
   // `docGeneration` is bumped after each turn: the pane reloads a changed file.
   const [doc, setDoc] = useState<DocRef | null>(null)
@@ -206,6 +238,12 @@ export default function App() {
   function toggleSection(name: 'projects' | 'chats') {
     localStorage.setItem(`sidebar.${name}`, sections[name] ? 'closed' : 'open')
     setSections((s) => ({ ...s, [name]: !s[name] }))
+  }
+  // The sidebar collapsed to an icon rail, persisted.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('sidebar') === 'collapsed')
+  function toggleSidebar() {
+    localStorage.setItem('sidebar', sidebarCollapsed ? 'open' : 'collapsed')
+    setSidebarCollapsed(!sidebarCollapsed)
   }
   // Pane and sidebar widths in px (null: default), persisted.
   const [paneWidth, setPaneWidth] = useStoredWidth('paneWidth')
@@ -310,6 +348,13 @@ export default function App() {
     openScheduled(saved.id)
   }
 
+  function openUsage() {
+    setComposerKey((k) => k + 1)
+    setFilesPage(false)
+    newConversation()
+    setAddress('usage')
+    setUsagePage(true)
+  }
   function openWorkflows() {
     setComposerKey((k) => k + 1)
     setFilesPage(false)
@@ -391,6 +436,7 @@ export default function App() {
       if (selected.current === id) {
         dispatch({ type: 'open', conversation })
         adoptIndustry(conversation.industry)
+        setDisabledSources(conversation.disabled_sources ?? [])
       }
     } catch {
       if (selected.current === id) newConversation()
@@ -402,6 +448,7 @@ export default function App() {
     setDraft(null)
     setWorkflowsPage(false)
     setScheduledPage(false)
+    setUsagePage(false)
     // A project's document stays open on its page; anything else closes.
     setDoc((d) => (d?.kind === 'project' && d.projectId === projectId ? d : null))
     setMaximizedDoc(null)
@@ -415,6 +462,9 @@ export default function App() {
   }
 
   useEffect(() => {
+    getMe()
+      .then(setMe)
+      .catch(() => setMe({ signed_in: true, hosted: false }))
     listConversations()
       .then(setConversations)
       .catch(() => {})
@@ -443,10 +493,24 @@ export default function App() {
       INDUSTRY_ADDRESS.test(location.hash) ||
       WORKFLOW_ADDRESS.test(location.hash) ||
       location.hash === WORKFLOWS_ADDRESS ||
+      location.hash === USAGE_ADDRESS ||
       SCHEDULED_ADDRESS.test(location.hash)
     if (id && !page && location.hash !== FILES_ADDRESS) open(id)
   }, [])
 
+
+  // A new chat starts from the last data sources setting used in its industry.
+  const shownSources = state.conversationId === null ? storedSources(industryId) : disabledSources
+  // Workflow chats, and every chat in a project a workflow made, use the
+  // workflow's data: no setting.
+  const fixedSources =
+    Boolean(state.turns[0]?.workflow) || Boolean(projects.find((p) => p.id === state.projectId)?.workflow)
+  function changeSources(next: string[]) {
+    setDisabledSources(next)
+    if (industryId) localStorage.setItem(`dataSources.${industryId}`, JSON.stringify(next))
+    const id = state.conversationId
+    if (id !== null && !fixedSources) saveDisabledSources(id, next).catch(() => {})
+  }
 
   // Load pending proposals when a chat opens or a turn ends; after a turn, open
   // the first one unless the pane is already reviewing.
@@ -505,6 +569,7 @@ export default function App() {
         setAddress(id)
         const conversation = { id, title: '', busy: false, turns: [], project_id: projectId, industry: industryId }
         dispatch({ type: 'open', conversation })
+        setDisabledSources(storedSources(industryId))
         refreshList()
         return id
       },
@@ -542,7 +607,10 @@ export default function App() {
       asked = true
       let first = true
       const events: AgentEvent[] = []
-      for await (const agentEvent of sendMessage(id, question, files, stopper.current.signal, document, workflow)) {
+      // A workflow's data sources are fixed: none are sent.
+      const sources = workflow || fixedSources ? undefined : shownSources
+      const stream = sendMessage(id, question, files, stopper.current.signal, document, workflow, sources)
+      for await (const agentEvent of stream) {
         if (first) {
           first = false
           refreshList() // refresh titles
@@ -568,38 +636,61 @@ export default function App() {
       if (streaming.current === id) streaming.current = null
       refreshList()
       refreshSchedules()
+      refreshMe() // the question may have used the last one
     }
   }
 
   const projectName =
     state.projectId && state.turns.length === 0 ? projects.find((p) => p.id === state.projectId)?.name : undefined
 
-  const composer = (
-    <Composer
-      key={composerKey}
-      onSend={ask}
-      onStop={() => stopper.current?.abort()}
-      upload={upload}
-      live={state.live}
-      disabled={state.busy}
-      placeholder={projectName ? `New chat in ${projectName}` : undefined}
-      context={
-        doc && (
-          <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-gray-100 px-2.5 py-1 text-xs text-gray-600">
-            <FileIcon className="size-3.5 shrink-0" />
-            <span className="truncate">Editing {docName(doc)}</span>
-            <button
-              type="button"
-              onClick={closeDoc}
-              aria-label="Close document"
-              className="rounded-full p-0.5 hover:bg-gray-200"
-            >
-              <CrossIcon className="size-3" />
-            </button>
-          </span>
-        )
-      }
-    />
+  const sources = industries.find((i) => i.id === industryId)?.data_sources ?? []
+  // Hosted mode: why no question can be asked now (a usage limit), and whether
+  // the open project is someone else's demo.
+  const lockedMessage = me?.hosted && me.live && !me.live.available ? me.live.message : null
+  const viewingDemo = Boolean(projects.find((p) => p.id === state.projectId)?.read_only)
+  const canSchedule = !me?.hosted || me.user?.role === 'owner'
+  const composer = viewingDemo ? (
+    <DemoNotice />
+  ) : lockedMessage ? (
+    <LockedNotice message={lockedMessage} />
+  ) : (
+    <div>
+      <div className="relative z-[1]">
+        <Composer
+          key={composerKey}
+          onSend={ask}
+          onStop={() => stopper.current?.abort()}
+          upload={upload}
+          live={state.live}
+          disabled={state.busy}
+          placeholder={projectName ? `New chat in ${projectName}` : undefined}
+          context={
+            doc && (
+              <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-gray-100 px-2.5 py-1 text-xs text-gray-600">
+                <FileIcon className="size-3.5 shrink-0" />
+                <span className="truncate">Editing {docName(doc)}</span>
+                <button
+                  type="button"
+                  onClick={closeDoc}
+                  aria-label="Close document"
+                  className="rounded-full p-0.5 hover:bg-gray-200"
+                >
+                  <CrossIcon className="size-3" />
+                </button>
+              </span>
+            )
+          }
+        />
+      </div>
+      {!fixedSources && (
+        <ContextBar sources={sources} disabled={shownSources} onChange={changeSources} locked={state.busy} />
+      )}
+      {me?.hosted && me.live?.runs_left != null && (
+        <p className="mt-2 text-center text-xs text-gray-500">
+          {me.live.runs_left === 1 ? '1 free question' : `${me.live.runs_left} free questions`} in this demo
+        </p>
+      )}
+    </div>
   )
 
   // Changes waiting for review in documents that aren't on screen.
@@ -719,7 +810,8 @@ export default function App() {
 
   const industry = industries.find((i) => i.id === industryId)
   const inIndustry = (item: { industry?: string | null }) => item.industry === industryId
-  const sidebarProjects = projects.filter(inIndustry)
+  const sidebarProjects = projects.filter((p) => inIndustry(p) && !p.read_only)
+  const demoProjects = projects.filter((p) => inIndustry(p) && p.read_only)
   // Project chats are listed on the project page.
   const looseChats = conversations.filter((c) => !c.project_id && inIndustry(c))
   // The workflow a turn ran (from any industry), if it still exists.
@@ -732,7 +824,7 @@ export default function App() {
     const workflow = findWorkflow(run)
     const ended = turn.events.some((e) => e.type === 'done')
     const failed = turn.events.some((e) => e.type === 'error')
-    if (!run || !workflow || run.scheduled || !state.projectId || !ended || failed) return null
+    if (!run || !workflow || run.scheduled || !state.projectId || !ended || failed || !canSchedule) return null
     const existing = schedules.find((s) => s.project_id === state.projectId && s.workflow_id === run.id)
     return (
       <ScheduleOffer
@@ -748,6 +840,23 @@ export default function App() {
     )
   }
 
+  // The sidebar's top links, also shown on the collapsed rail.
+  const navItems = [
+    { id: 'chat', label: 'New chat', icon: <NewChatIcon />, active: false },
+    { id: 'workflows', label: 'Workflows', icon: <WorkflowIcon />, active: workflowsPage },
+    ...(canSchedule ? [{ id: 'scheduled', label: 'Scheduled', icon: <ClockIcon />, active: scheduledPage }] : []),
+    { id: 'files', label: 'Files', icon: <FilesIcon />, active: filesPage },
+  ]
+  function navigate(id: string) {
+    if (id === 'chat') switchTo(null)
+    else if (id === 'workflows') openWorkflows()
+    else if (id === 'scheduled') openScheduled()
+    else openFiles()
+  }
+
+  if (me === null) return null // a moment: is anyone signed in?
+  if (me.hosted && !me.signed_in) return <SignInPage me={me} />
+
   // Also shown when the saved industry no longer exists.
   if (landing || (industryId !== null && industries.length > 0 && !industry)) {
     return <IndustryLanding industries={industries} onChoose={chooseIndustry} />
@@ -755,122 +864,171 @@ export default function App() {
 
   return (
     <div className="flex h-screen">
-      <Resizable
-        edge="right"
-        width={sidebarWidth}
-        onWidth={setSidebarWidth}
-        min={200}
-        max={(space) => Math.min(480, space / 3)}
-        style={{ width: 256 }}
-        className="h-screen"
-      >
-        <aside className="flex h-full flex-col bg-snowflake-navy p-2 text-white">
-          <div className="mb-2 border-b border-white/10 pb-2">
-            <IndustrySwitcher
-              industries={industries}
-              current={industry}
-              onChoose={chooseIndustry}
-              onAll={showLanding}
-            />
-          </div>
+      {sidebarCollapsed ? (
+        <aside className="flex h-screen w-14 shrink-0 flex-col items-center gap-1 bg-snowflake-navy py-2 text-white">
           <button
-            onClick={() => switchTo(null)}
-            className="flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-white/80 hover:bg-white/10 hover:text-white"
+            onClick={toggleSidebar}
+            title="Expand sidebar"
+            aria-label="Expand sidebar"
+            className="mb-2 grid size-10 place-items-center rounded-lg text-white/80 hover:bg-white/10 hover:text-white"
           >
-            <NewChatIcon />
-            New chat
+            <SidebarIcon className="size-5" />
           </button>
-          <button
-            onClick={openWorkflows}
-            className={`flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${
-              workflowsPage ? 'bg-snowflake/20 text-white' : 'text-white/80 hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            <WorkflowIcon />
-            Workflows
-          </button>
-          <button
-            onClick={() => openScheduled()}
-            className={`flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${
-              scheduledPage ? 'bg-snowflake/20 text-white' : 'text-white/80 hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            <ClockIcon />
-            Scheduled
-          </button>
-          <button
-            onClick={openFiles}
-            className={`flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${
-              filesPage ? 'bg-snowflake/20 text-white' : 'text-white/80 hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            <FilesIcon />
-            Files
-          </button>
-          <nav className="flex-1 space-y-0.5 overflow-y-auto">
-            <SectionToggle name="Projects" open={sections.projects} onToggle={() => toggleSection('projects')} />
-            {sections.projects && (
-              <>
-                <NewProjectButton
-                  onCreate={async (name, instructions) => {
-                    const id = await createProject(name, industryId, instructions)
-                    await refreshProjects()
-                    openProject(id)
-                  }}
+          {navItems.map((item) => (
+            <button
+              key={item.label}
+              onClick={() => navigate(item.id)}
+              title={item.label}
+              aria-label={item.label}
+              className={`grid size-10 place-items-center rounded-lg ${
+                item.active ? 'bg-snowflake/20 text-white' : 'text-white/80 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              {item.icon}
+            </button>
+          ))}
+        </aside>
+      ) : (
+        <Resizable
+          edge="right"
+          width={sidebarWidth}
+          onWidth={setSidebarWidth}
+          min={200}
+          max={(space) => Math.min(480, space / 3)}
+          style={{ width: 256 }}
+          className="h-screen"
+        >
+          <aside className="flex h-full flex-col bg-snowflake-navy p-2 text-white">
+            <div className="mb-2 flex items-center gap-1 border-b border-white/10 pb-2">
+              <div className="min-w-0 flex-1">
+                <IndustrySwitcher
+                  industries={industries}
+                  current={industry}
+                  onChoose={chooseIndustry}
+                  onAll={showLanding}
                 />
-                {sidebarProjects.map((p) => (
-                  <SidebarItem
-                    key={p.id}
-                    label={p.name}
-                    icon={<FolderIcon className="size-4 shrink-0 text-snowflake" />}
-                    active={p.id === state.projectId}
-                    menuLabel="Project options"
-                    deleteTitle="Delete project?"
-                    deleteMessage={`"${p.name}" will be permanently deleted, with its chats, files and schedules.`}
-                    onOpen={() => openProject(p.id)}
-                    onRename={async (name) => {
-                      await updateProject(p.id, { name })
+              </div>
+              <button
+                onClick={toggleSidebar}
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+                className="grid size-9 shrink-0 place-items-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white"
+              >
+                <SidebarIcon className="size-[18px]" />
+              </button>
+            </div>
+            {navItems.map((item) => (
+              <button
+                key={item.label}
+                onClick={() => navigate(item.id)}
+                className={`flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${
+                  item.active ? 'bg-snowflake/20 text-white' : 'text-white/80 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                {item.icon}
+                {item.label}
+              </button>
+            ))}
+            <nav className="flex-1 space-y-0.5 overflow-y-auto">
+              <SectionToggle name="Projects" open={sections.projects} onToggle={() => toggleSection('projects')} />
+              {sections.projects && (
+                <>
+                  <NewProjectButton
+                    onCreate={async (name, instructions) => {
+                      const id = await createProject(name, industryId, instructions)
                       await refreshProjects()
-                      setProjectsVersion((v) => v + 1)
+                      openProject(id)
+                    }}
+                  />
+                  {sidebarProjects.map((p) => (
+                    <SidebarItem
+                      key={p.id}
+                      label={p.name}
+                      icon={<FolderIcon className="size-4 shrink-0 text-snowflake" />}
+                      active={p.id === state.projectId}
+                      menuLabel="Project options"
+                      deleteTitle="Delete project?"
+                      deleteMessage={`"${p.name}" will be permanently deleted, with its chats, files and schedules.`}
+                      onOpen={() => openProject(p.id)}
+                      onRename={async (name) => {
+                        await updateProject(p.id, { name })
+                        await refreshProjects()
+                        setProjectsVersion((v) => v + 1)
+                      }}
+                      onDelete={async () => {
+                        await deleteProject(p.id)
+                        if (state.projectId === p.id) switchTo(null)
+                        await Promise.all([refreshProjects(), refreshList(), refreshSchedules()])
+                        setFilesRefresh((n) => n + 1)
+                      }}
+                      // Hosted owners: show the project to every user, read-only.
+                      extraItems={
+                        me.hosted && me.user?.role === 'owner'
+                          ? [
+                              {
+                                label: p.demo ? 'Stop showing as demo' : 'Show as demo',
+                                onClick: async () => {
+                                  await updateProject(p.id, { demo: !p.demo })
+                                  await refreshProjects()
+                                },
+                              },
+                            ]
+                          : []
+                      }
+                    />
+                  ))}
+                </>
+              )}
+              {demoProjects.length > 0 && (
+                <h3 className="mt-5 mb-1 px-3 py-0.5 text-xs font-medium tracking-wide text-white/65 uppercase">
+                  Demo projects
+                </h3>
+              )}
+              {demoProjects.map((p) => (
+                <SidebarItem
+                  key={p.id}
+                  label={p.name}
+                  icon={<FolderIcon className="size-4 shrink-0 text-snowflake" />}
+                  active={p.id === state.projectId}
+                  menuLabel="Project options"
+                  deleteTitle=""
+                  deleteMessage=""
+                  onOpen={() => openProject(p.id)}
+                  onRename={async () => {}}
+                  onDelete={async () => {}}
+                  readOnly
+                />
+              ))}
+              {looseChats.length > 0 && (
+                <SectionToggle name="Chats" open={sections.chats} onToggle={() => toggleSection('chats')} />
+              )}
+              {sections.chats &&
+                looseChats.map((c) => (
+                  <SidebarItem
+                    key={c.id}
+                    label={c.title}
+                    active={c.id === state.conversationId}
+                    menuLabel="Chat options"
+                    deleteTitle="Delete chat?"
+                    deleteMessage={`"${c.title}" will be permanently deleted, with its files.`}
+                    onOpen={() => switchTo(c.id)}
+                    onRename={async (title) => {
+                      await renameConversation(c.id, title)
+                      await refreshList()
                     }}
                     onDelete={async () => {
-                      await deleteProject(p.id)
-                      if (state.projectId === p.id) switchTo(null)
-                      await Promise.all([refreshProjects(), refreshList(), refreshSchedules()])
+                      await deleteConversation(c.id)
+                      if (state.conversationId === c.id) switchTo(null)
+                      await refreshList()
                       setFilesRefresh((n) => n + 1)
                     }}
                   />
                 ))}
-              </>
-            )}
-            {looseChats.length > 0 && (
-              <SectionToggle name="Chats" open={sections.chats} onToggle={() => toggleSection('chats')} />
-            )}
-            {sections.chats &&
-              looseChats.map((c) => (
-                <SidebarItem
-                  key={c.id}
-                  label={c.title}
-                  active={c.id === state.conversationId}
-                  menuLabel="Chat options"
-                  deleteTitle="Delete chat?"
-                  deleteMessage={`"${c.title}" will be permanently deleted, with its files.`}
-                  onOpen={() => switchTo(c.id)}
-                  onRename={async (title) => {
-                    await renameConversation(c.id, title)
-                    await refreshList()
-                  }}
-                  onDelete={async () => {
-                    await deleteConversation(c.id)
-                    if (state.conversationId === c.id) switchTo(null)
-                    await refreshList()
-                    setFilesRefresh((n) => n + 1)
-                  }}
-                />
-              ))}
-          </nav>
-        </aside>
-      </Resizable>
+            </nav>
+            {me.hosted && me.signed_in && me.user && <UserMenu me={me} onUsage={openUsage} />}
+          </aside>
+        </Resizable>
+      )}
 
       <main className="flex h-screen min-w-0 flex-1">
         <div className={`min-w-0 flex-1 flex-col ${maximized ? 'hidden' : 'flex'}`}>
@@ -890,6 +1048,8 @@ export default function App() {
               onOpenChat={(id) => switchTo(id)}
               onOpenProject={openProject}
             />
+          ) : usagePage ? (
+            <UsagePage />
           ) : workflowsPage ? (
             <WorkflowsPage industry={industry} onOpen={(workflow) => openDraft(workflow)} />
           ) : scheduledPage ? (
@@ -908,6 +1068,8 @@ export default function App() {
             <WorkflowPanel
               key={JSON.stringify([draft.workflow.id, draft.projectId, draft.schedule.id, draft.saveOnly])}
               draft={draft}
+              canRepeat={canSchedule}
+              locked={lockedMessage}
               onRun={(values, picked, choice) =>
                 draft.saveOnly
                   ? saveSchedule(draft, values, picked, choice)
@@ -1044,10 +1206,11 @@ function TurnView({
   const finished = turn.events.some((e) => e.type === 'done' || e.type === 'error')
   const lastTool = turn.events.findLastIndex((e) => e.type === 'tool_start')
   const files = finished ? finalFiles(turn.events) : []
-  const artifacts = (only?: 'deliverables' | 'rest') => (
+  const artifacts = (only?: 'deliverables' | 'rest', heading?: string) => (
     <Artifacts
       files={files}
       only={only}
+      heading={heading}
       conversationId={conversationId}
       inProject={inProject}
       onOpenDocument={onOpenDocument}
@@ -1087,12 +1250,7 @@ function TurnView({
       </div>
       )}
       <Progress events={turn.events} finished={finished} activity={Boolean(turn.workflow)} />
-      {turn.workflow && deliverables.length > 0 && (
-        <div className="space-y-2 pt-1">
-          <h3 className="text-sm font-medium text-gray-500">Deliverables</h3>
-          <div className="grid gap-2 sm:grid-cols-2">{artifacts('deliverables')}</div>
-        </div>
-      )}
+      {turn.workflow && deliverables.length > 0 && artifacts('deliverables', 'Deliverables')}
       {turn.events.map((event, i) => {
         switch (event.type) {
           case 'text_delta':
@@ -1138,11 +1296,14 @@ function finalFiles(events: AgentEvent[]): { path: string; version: string }[] {
   return [...latest].map(([path, version]) => ({ path, version }))
 }
 
-// Charts and pictures inline, other files as links. A chart's x.png is hidden.
-// only: 'deliverables' (reports and tables) or 'rest'; all if omitted.
+// Charts and pictures inline, reports and tables as cards, other files as
+// links. A chart's x.png is hidden. only: 'deliverables' (reports and tables)
+// or 'rest'; all if omitted. heading: the deliverables' heading, shown with
+// their cards in a grid.
 function Artifacts({
   files,
   only,
+  heading,
   conversationId,
   inProject,
   onOpenDocument,
@@ -1150,18 +1311,116 @@ function Artifacts({
 }: {
   files: { path: string; version: string }[]
   only?: 'deliverables' | 'rest'
+  heading?: string
   conversationId: string
   inProject: boolean
   onOpenDocument: (path: string) => void
   onSavedToProject: () => void // a file was copied into the project
 }) {
+  // The save state of each report and table card.
+  const [saves, setSaves] = useState<Record<string, SaveStatus>>({})
   const paths = files.map((f) => f.path)
   const pictures = new Set(paths.filter(isChart).map((p) => p.replace(/\.vl\.json$/i, '.png')))
-  return files.map(({ path, version }) => {
-    const url = fileUrl(conversationId, path)
-    if (!url || pictures.has(path)) return null
+  const shown = files.filter(({ path }) => {
+    if (!fileUrl(conversationId, path) || pictures.has(path)) return false
     const deliverable = isDocument(path) || isSheet(path)
-    if ((only === 'deliverables' && !deliverable) || (only === 'rest' && deliverable)) return null
+    return !((only === 'deliverables' && !deliverable) || (only === 'rest' && deliverable))
+  })
+  const documents = shown.filter(({ path }) => isDocument(path) || isSheet(path))
+  const unsaved = documents.filter(({ path }) => saves[path]?.state !== 'saved')
+
+  async function save(path: string) {
+    const before = saves[path] ?? { state: 'idle' }
+    setSaves((all) => ({ ...all, [path]: { state: 'saving' } }))
+    const after = await toggleSave(conversationId, path, before)
+    setSaves((all) => ({ ...all, [path]: after }))
+    if (after.state !== 'failed') onSavedToProject()
+  }
+  async function saveAll() {
+    for (const { path } of unsaved) if (saves[path]?.state !== 'saving') await save(path)
+  }
+
+  const saveAllButton = inProject && documents.length > 1 && (
+    <button
+      type="button"
+      onClick={saveAll}
+      disabled={unsaved.length === 0 || documents.some(({ path }) => saves[path]?.state === 'saving')}
+      className="flex items-center gap-1.5 rounded-full border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-60 disabled:hover:bg-transparent"
+    >
+      <BookmarkIcon className={`size-3.5 ${unsaved.length === 0 ? 'fill-current' : ''}`} />
+      {unsaved.length === 0 ? 'All saved' : 'Save all'}
+    </button>
+  )
+
+  // A report or table: the whole card opens it in the side pane.
+  const card = (path: string) => {
+    const url = fileUrl(conversationId, path)!
+    const name = path.split('/').pop()!
+    const title = name.replace(/\.[^.]+$/, '')
+    return (
+      <div
+        key={path}
+        role="button"
+        tabIndex={0}
+        aria-label={`Open ${title}`}
+        onClick={() => onOpenDocument(path)}
+        onKeyDown={(event) => {
+          if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+            event.preventDefault()
+            onOpenDocument(path)
+          }
+        }}
+        className={`flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-gray-200 bg-white p-2 pr-3 transition hover:border-gray-300 hover:bg-gray-50 ${
+          heading ? '' : 'max-w-md'
+        }`}
+      >
+        <FileTile name={path} />
+        <span className="min-w-0 flex-1">
+          <span className={`block text-sm font-medium ${heading ? 'line-clamp-2 break-words' : 'truncate'}`}>
+            {title}
+          </span>
+          <span className="block truncate text-xs text-gray-500">{isSheet(path) ? 'Spreadsheet' : 'Document'}</span>
+        </span>
+        <a
+          href={url}
+          download
+          onClick={(event) => event.stopPropagation()}
+          aria-label={`Download ${name}`}
+          title="Download"
+          className="grid size-8 shrink-0 place-items-center rounded-lg text-gray-500 hover:bg-gray-200/60 hover:text-gray-800"
+        >
+          <DownloadIcon className="size-4" />
+        </a>
+        {inProject && <SaveChip status={saves[path] ?? { state: 'idle' }} onToggle={() => save(path)} />}
+      </div>
+    )
+  }
+
+  if (heading) {
+    return (
+      <div className="space-y-2 pt-1">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-medium text-gray-500">{heading}</h3>
+          {saveAllButton}
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">{documents.map(({ path }) => card(path))}</div>
+      </div>
+    )
+  }
+
+  const firstDocument = documents[0]?.path
+  return shown.map(({ path, version }) => {
+    const url = fileUrl(conversationId, path)!
+    if (isDocument(path) || isSheet(path)) {
+      // The reports and tables together, where the first one is.
+      if (path !== firstDocument) return null
+      return (
+        <div key={path} className="space-y-2">
+          {saveAllButton && <div className="flex max-w-md justify-end">{saveAllButton}</div>}
+          {documents.map((d) => card(d.path))}
+        </div>
+      )
+    }
     const save = inProject && <SaveButton conversationId={conversationId} path={path} onSaved={onSavedToProject} />
     if (isChart(path)) {
       const name = path
@@ -1171,9 +1430,14 @@ function Artifacts({
       return (
         <figure key={path} className="space-y-1.5">
           <Suspense fallback={<div className="h-72 animate-pulse rounded-xl border border-gray-200 bg-gray-50" />}>
-            <ChartView url={`${url}?v=${version}`} name={name} />
+            <ChartView
+              url={`${url}?v=${version}`}
+              name={name}
+              actions={
+                inProject && <SaveIconButton conversationId={conversationId} path={path} onSaved={onSavedToProject} />
+              }
+            />
           </Suspense>
-          {save}
         </figure>
       )
     }
@@ -1184,45 +1448,6 @@ function Artifacts({
           <img src={`${url}?v=${version}`} alt={path} className="max-w-full rounded-xl border border-gray-200" />
           {save}
         </figure>
-      )
-    }
-    if (isDocument(path) || isSheet(path)) {
-      // A report or table: a card that opens it in the side pane.
-      return (
-        <div key={path} className="space-y-1.5">
-          <div
-            className={`flex w-full items-center gap-3 rounded-2xl border border-gray-200 p-2 pr-3 ${only ? '' : 'max-w-md'}`}
-          >
-            <button onClick={() => onOpenDocument(path)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
-              <FileTile name={path} />
-              <span className="min-w-0" title={path.split('/').pop()}>
-                <span className={`block text-sm font-medium ${only ? 'line-clamp-2 break-words' : 'truncate'}`}>
-                  {path.split('/').pop()}
-                </span>
-                <span className="block truncate text-xs text-gray-500">
-                  {isSheet(path) ? 'Spreadsheet' : 'Document'}
-                  {only ? '' : ' · Open to read and edit'}
-                </span>
-              </span>
-            </button>
-            <a
-              href={url}
-              download
-              aria-label={`Download ${path.split('/').pop()}`}
-              title="Download"
-              className="grid size-8 place-items-center rounded-lg text-gray-500 hover:bg-gray-100"
-            >
-              <DownloadIcon className="size-4" />
-            </a>
-            <button
-              onClick={() => onOpenDocument(path)}
-              className="rounded-full border border-gray-200 px-3 py-1 text-xs hover:bg-gray-50"
-            >
-              Open
-            </button>
-          </div>
-          {save}
-        </div>
       )
     }
     return (
@@ -1241,8 +1466,88 @@ function Artifacts({
   })
 }
 
+// A chart toolbar's Save to project button: a bookmark, filled once saved.
+function SaveIconButton({
+  conversationId,
+  path,
+  onSaved,
+}: {
+  conversationId: string
+  path: string
+  onSaved: () => void // the project's files changed
+}) {
+  const [status, setStatus] = useState<SaveStatus>({ state: 'idle' })
+  async function toggle() {
+    const before = status
+    setStatus({ state: 'saving' })
+    const after = await toggleSave(conversationId, path, before)
+    setStatus(after)
+    if (after.state !== 'failed') onSaved()
+  }
+  const saved = status.state === 'saved'
+  return (
+    <button
+      type="button"
+      onClick={toggle}
+      disabled={status.state === 'saving'}
+      aria-label={saveLabel(status)}
+      aria-pressed={saved}
+      title={saveLabel(status)}
+      className={`${TOOLBAR_BUTTON} ${saved ? 'text-gray-800' : ''} ${status.state === 'failed' ? 'text-red-600' : ''}`}
+    >
+      <BookmarkIcon className={`size-4 ${saved ? 'fill-current' : ''}`} />
+    </button>
+  )
+}
+
+// A report or table card's save button (in place of the old Open button).
+function SaveChip({ status, onToggle }: { status: SaveStatus; onToggle: () => void }) {
+  const saved = status.state === 'saved'
+  return (
+    <button
+      type="button"
+      onClick={(event) => {
+        event.stopPropagation()
+        onToggle()
+      }}
+      disabled={status.state === 'saving'}
+      aria-pressed={saved}
+      title={saveLabel(status)}
+      className={`flex shrink-0 items-center gap-1.5 rounded-full border bg-white px-3 py-1 text-xs hover:bg-gray-100 disabled:opacity-60 ${
+        status.state === 'failed' ? 'border-red-200 text-red-600' : 'border-gray-200 text-gray-600'
+      }`}
+    >
+      <BookmarkIcon className={`size-3.5 ${saved ? 'fill-current' : ''}`} />
+      {saved ? 'Saved' : status.state === 'saving' ? 'Saving…' : status.state === 'failed' ? 'Retry' : 'Save'}
+    </button>
+  )
+}
+
+// saved: names are the files the save copied (to unsave them).
 type SaveStatus =
-  { state: 'idle' } | { state: 'saving' } | { state: 'saved'; name: string } | { state: 'failed'; message: string }
+  | { state: 'idle' }
+  | { state: 'saving' }
+  | { state: 'saved'; name: string; names: string[] }
+  | { state: 'failed'; message: string }
+
+// Save the file to the chat's project, or, if `status` is saved, undo that.
+async function toggleSave(conversationId: string, path: string, status: SaveStatus): Promise<SaveStatus> {
+  try {
+    if (status.state === 'saved') {
+      await unsaveFromProject(conversationId, status.names)
+      return { state: 'idle' }
+    }
+    return { state: 'saved', ...(await saveToProject(conversationId, path)) }
+  } catch (error) {
+    return { state: 'failed', message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+function saveLabel(status: SaveStatus): string {
+  if (status.state === 'saved') return `Saved to the project as ${status.name}. Click to remove it.`
+  if (status.state === 'failed') return `Couldn't save: ${status.message}`
+  return status.state === 'saving' ? 'Saving…' : 'Save to project'
+}
 
 function SaveButton({ conversationId, path, onSaved }: { conversationId: string; path: string; onSaved: () => void }) {
   const [status, setStatus] = useState<SaveStatus>({ state: 'idle' })
@@ -1250,7 +1555,7 @@ function SaveButton({ conversationId, path, onSaved }: { conversationId: string;
   async function save() {
     setStatus({ state: 'saving' })
     try {
-      setStatus({ state: 'saved', name: await saveToProject(conversationId, path) })
+      setStatus({ state: 'saved', ...(await saveToProject(conversationId, path)) })
       onSaved()
     } catch (error) {
       setStatus({ state: 'failed', message: error instanceof Error ? error.message : String(error) })

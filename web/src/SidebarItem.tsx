@@ -1,9 +1,10 @@
 import { type ReactNode, useState } from 'react'
 import ConfirmDialog from './ConfirmDialog'
-import { Menu } from './Controls'
+import { Menu, type MenuItem } from './Controls'
 import { MoreIcon } from './Icons'
 
-// A project or chat in the sidebar, with a ··· menu: Rename (inline) and Delete (confirmed).
+// A project or chat in the sidebar, with a ··· menu: Rename (inline), any
+// `extraItems`, and Delete (confirmed). `readOnly` (a demo of someone else's): no menu.
 export default function SidebarItem({
   label,
   icon,
@@ -14,6 +15,8 @@ export default function SidebarItem({
   onOpen,
   onRename,
   onDelete,
+  extraItems = [],
+  readOnly = false,
 }: {
   label: string
   icon?: ReactNode
@@ -24,6 +27,8 @@ export default function SidebarItem({
   onOpen: () => void
   onRename: (name: string) => Promise<void>
   onDelete: () => Promise<void>
+  extraItems?: MenuItem[]
+  readOnly?: boolean
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [renaming, setRenaming] = useState(false)
@@ -75,20 +80,23 @@ export default function SidebarItem({
           {icon}
           <span className="truncate">{label}</span>
         </button>
-        <div
-          className={`shrink-0 pr-1 ${menuOpen ? '' : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100'}`}
-        >
-          <Menu
-            label={menuLabel}
-            icon={<MoreIcon className="size-4" />}
-            buttonClassName="rounded-md p-1 text-white/70 hover:bg-white/15 hover:text-white"
-            onOpenChange={setMenuOpen}
-            items={[
-              { label: 'Rename', onClick: () => setRenaming(true) },
-              { label: 'Delete', danger: true, onClick: () => setConfirming(true) },
-            ]}
-          />
-        </div>
+        {!readOnly && (
+          <div
+            className={`shrink-0 pr-1 ${menuOpen ? '' : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100'}`}
+          >
+            <Menu
+              label={menuLabel}
+              icon={<MoreIcon className="size-4" />}
+              buttonClassName="rounded-md p-1 text-white/70 hover:bg-white/15 hover:text-white"
+              onOpenChange={setMenuOpen}
+              items={[
+                { label: 'Rename', onClick: () => setRenaming(true) },
+                ...extraItems,
+                { label: 'Delete', danger: true, onClick: () => setConfirming(true) },
+              ]}
+            />
+          </div>
+        )}
       </div>
       {error && <p className="px-3 pb-1 text-xs text-red-300">{error}</p>}
       {confirming && (

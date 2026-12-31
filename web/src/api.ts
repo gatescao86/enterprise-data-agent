@@ -24,10 +24,26 @@ export type WorkflowRun = {
 
 export type ConversationSummary = { id: string; title: string; project_id?: string | null; industry?: string | null }
 
-// `busy`: a turn is running.
-export type Conversation = ConversationSummary & { busy: boolean; turns: Turn[] }
+// `busy`: a turn is running. `workflow`: started by a workflow (its data
+// sources are fixed). `disabled_sources`: data source ids turned off.
+export type Conversation = ConversationSummary & {
+  busy: boolean
+  turns: Turn[]
+  workflow?: boolean
+  disabled_sources?: string[]
+  read_only?: boolean
+}
 
-export type ProjectSummary = { id: string; name: string; industry?: string | null }
+// workflow: made by a prebuilt workflow (its chats have no data sources setting).
+// demo: shown to every user; read_only: someone else's demo (hosted mode).
+export type ProjectSummary = {
+  id: string
+  name: string
+  industry?: string | null
+  workflow?: boolean
+  demo?: boolean
+  read_only?: boolean
+}
 
 export type ProjectFile = {
   name: string
@@ -81,6 +97,7 @@ export async function* sendMessage(
   signal?: AbortSignal,
   document?: string | null,
   workflow?: WorkflowRun,
+  disabledSources?: string[], // omitted: unchanged
 ): AsyncGenerator<AgentEvent> {
   const response = await fetch(`/api/conversations/${conversationId}/messages`, {
     method: 'POST',
@@ -91,6 +108,7 @@ export async function* sendMessage(
       document: document ?? null,
       workflow: workflow ?? null,
       timezone: TIMEZONE,
+      disabled_sources: disabledSources ?? null,
     }),
     signal,
   })
@@ -116,7 +134,95 @@ export async function* sendMessage(
 
 async function errorDetail(response: Response): Promise<string> {
   const body = await response.json().catch(() => null)
-  return typeof body?.detail === 'string' ? body.detail : `HTTP ${response.status}`
+  if (typeof body?.detail === 'string') return body.detail
+  // A usage limit: {"reason", "message"}.
+  if (typeof body?.detail?.message === 'string') return body.detail.message
+  return `HTTP ${response.status}`
+}
+
+// ---- The signed-in user, and usage limits (hosted mode) ----
+
+// live: whether a question can be asked now, and why not.
+// runs_left: a trial user's questions left (null: no per-user limit).
+export type Live = { available: boolean; reason: string | null; message: string | null; runs_left: number | null }
+export type Me = {
+  signed_in: boolean
+  hosted: boolean
+  providers?: string[]
+  user?: { name: string; email: string; role: 'owner' | 'trial' }
+  live?: Live
+}
+
+export async function getMe(): Promise<Me> {
+  const response = await fetch('/api/me', { cache: 'no-store' })
+  if (!response.ok) throw new Error(await errorDetail(response))
+  return response.json()
+}
+
+export async function signOut(): Promise<void> {
+  await fetch('/auth/logout', { method: 'POST' })
+}
+
+export async function deleteAccount(): Promise<void> {
+  const response = await fetch('/api/me', { method: 'DELETE' })
+  if (!response.ok) throw new Error(await errorDetail(response))
+}
+
+export type UsageTotals = {
+  runs: number
+  cost_usd: number
+  committed_cost_usd: number
+  input_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  output_tokens: number
+  sql_queries: number
+  sql_seconds: number
+  est_credits: number
+  running: number
+  signups?: number
+}
+export type UsageLimit = { key: string; value: number; default: number; description: string }
+export type UsageRun = {
+  id: string
+  user: string
+  kind: string
+  status: string
+  started: number
+  ended: number | null
+  cost_usd: number
+  input_tokens: number
+  output_tokens: number
+  sql_queries: number
+  sql_seconds: number
+  sandbox_runs: number
+  stop_reason: string | null
+  refunded: number
+}
+export type UsageReport = {
+  enforced: boolean
+  model: string
+  today: UsageTotals
+  lifetime: UsageTotals
+  snowflake_paused: boolean
+  limits: UsageLimit[]
+  runs: UsageRun[]
+}
+
+export async function getUsage(): Promise<UsageReport> {
+  const response = await fetch('/api/admin/usage', { cache: 'no-store' })
+  if (!response.ok) throw new Error(await errorDetail(response))
+  return response.json()
+}
+
+export async function changeLimits(values: Record<string, number>): Promise<UsageReport> {
+  const response = await fetch('/api/admin/limits', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ values }),
+  })
+  if (!response.ok) throw new Error(await errorDetail(response))
+  return response.json()
 }
 
 export const UPLOAD_TYPES = '.pdf,.csv,.xlsx,.xls' // for <input accept>
@@ -169,13 +275,18 @@ export type Workflow = {
   schedule_hint: Repeat // the schedule offered after a run
 }
 
+// A category of data a chat can turn off (data_sources.yaml).
+export type DataSource = { id: string; name: string; icon: string }
+
 export type Industry = {
   id: string
   name: string
   description: string
+  tagline: string // shown on the landing page
   icon: string
   suggestions: string[]
   workflows: Workflow[]
+  data_sources: DataSource[] // the ones its chats can turn off, in order
 }
 
 export async function listIndustries(): Promise<Industry[]> {
@@ -318,7 +429,7 @@ export async function createProject(name: string, industry: string | null = null
   return body.id
 }
 
-export async function updateProject(id: string, change: { name?: string; instructions?: string }) {
+export async function updateProject(id: string, change: { name?: string; instructions?: string; demo?: boolean }) {
   const response = await fetch(`/api/projects/${id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -344,6 +455,16 @@ export async function renameConversation(id: string, title: string) {
 }
 
 // Refused (409) while a turn is running.
+export async function setDisabledSources(id: string, disabledSources: string[]) {
+  const response = await fetch(`/api/conversations/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ disabled_sources: disabledSources }),
+  })
+  if (!response.ok) throw new Error(await errorDetail(response))
+}
+
+// Refused (409) while a turn is running.
 export async function deleteConversation(id: string) {
   const response = await fetch(`/api/conversations/${id}`, { method: 'DELETE' })
   if (!response.ok) throw new Error(await errorDetail(response))
@@ -362,15 +483,26 @@ export async function uploadProjectFile(projectId: string, file: File): Promise<
 }
 
 // Copy a chat output into its project; returns the stored name ("chart (2).png" if taken).
-export async function saveToProject(conversationId: string, path: string): Promise<string> {
+// name: what the file is called in the project. names: every file the save
+// copied (a chart's picture too), for unsaveFromProject.
+export async function saveToProject(conversationId: string, path: string): Promise<{ name: string; names: string[] }> {
   const response = await fetch(`/api/conversations/${conversationId}/save-to-project`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path }),
   })
   if (!response.ok) throw new Error(await errorDetail(response))
-  const body: { name: string } = await response.json()
-  return body.name
+  return response.json()
+}
+
+// Undo a save: removes those files from the chat's project.
+export async function unsaveFromProject(conversationId: string, names: string[]) {
+  const response = await fetch(`/api/conversations/${conversationId}/unsave-from-project`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ names }),
+  })
+  if (!response.ok) throw new Error(await errorDetail(response))
 }
 
 export async function deleteProjectFile(projectId: string, name: string) {

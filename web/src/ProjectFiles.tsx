@@ -89,7 +89,7 @@ export function Files({
             className="flex shrink-0 items-center gap-1.5 rounded-full border border-gray-200 px-3 py-1.5 text-sm hover:bg-gray-50"
           >
             <PlusIcon className="size-4" />
-            Add files
+            Add
           </button>
         </SectionHeader>
         <ul className="space-y-1">

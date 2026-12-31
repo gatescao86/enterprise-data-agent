@@ -38,14 +38,20 @@ function initialValues(workflow: Workflow, given: Record<string, string>): Recor
 
 // The workflow configuration panel, in place of the empty chat. Content comes
 // from the skill's frontmatter.
+// canRepeat: false hides the Repeat task card (the hosted demo, for non-owners).
+// locked: why a run can't start now (a usage limit), shown in place of starting.
 export default function WorkflowPanel({
   draft,
   onRun,
   onCancel,
+  canRepeat = true,
+  locked = null,
 }: {
   draft: Draft
   onRun: (values: Record<string, string>, picked: Picked[], repeat: RepeatChoice) => Promise<void>
   onCancel: () => void
+  canRepeat?: boolean
+  locked?: string | null
 }) {
   const { workflow } = draft
   const [values, setValues] = useState(() => initialValues(workflow, draft.values))
@@ -73,7 +79,7 @@ export default function WorkflowPanel({
     setStarting(true)
     setError(null)
     try {
-      await onRun(values, Object.values(picked), { on: repeatOn, repeat })
+      await onRun(values, Object.values(picked), { on: repeatOn && canRepeat, repeat })
     } catch (e) {
       setError(String(e))
       setStarting(false)
@@ -111,18 +117,21 @@ export default function WorkflowPanel({
           )}
         </div>
 
-        <div className="mt-4">
-          <RepeatCard on={repeatOn} onToggle={setRepeatOn} repeat={repeat} onChange={setRepeat} />
-          {repeatOn && (
-            <p className="mt-2 px-1 text-xs text-gray-400">
-              {draft.saveOnly
-                ? "Each run is a new chat in the workflow's project."
-                : "Runs now, then on this schedule. Each run is a new chat in the workflow's project."}
-            </p>
-          )}
-        </div>
+        {canRepeat && (
+          <div className="mt-4">
+            <RepeatCard on={repeatOn} onToggle={setRepeatOn} repeat={repeat} onChange={setRepeat} />
+            {repeatOn && (
+              <p className="mt-2 px-1 text-xs text-gray-400">
+                {draft.saveOnly
+                  ? "Each run is a new chat in the workflow's project."
+                  : "Runs now, then on this schedule. Each run is a new chat in the workflow's project."}
+              </p>
+            )}
+          </div>
+        )}
 
         {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
+        {locked && !draft.saveOnly && <p className="mt-3 text-sm text-gray-600">{locked}</p>}
         <div className="mt-5 flex justify-end gap-2">
           <button
             type="button"
@@ -133,7 +142,7 @@ export default function WorkflowPanel({
           </button>
           <button
             type="submit"
-            disabled={!ready || starting}
+            disabled={!ready || starting || (locked !== null && !draft.saveOnly)}
             className="rounded-lg bg-black px-4 py-2 text-sm font-medium text-white disabled:opacity-30"
           >
             {draft.saveOnly

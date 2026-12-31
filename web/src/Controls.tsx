@@ -128,10 +128,12 @@ export function Switch({
   on,
   onChange,
   ariaLabel,
+  small = false,
 }: {
   on: boolean
   onChange: (on: boolean) => void
   ariaLabel: string
+  small?: boolean
 }) {
   return (
     <button
@@ -140,12 +142,14 @@ export function Switch({
       aria-checked={on}
       aria-label={ariaLabel}
       onClick={() => onChange(!on)}
-      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${on ? 'bg-snowflake' : 'bg-gray-200'}`}
+      className={`relative shrink-0 rounded-full transition-colors ${small ? 'h-[18px] w-8' : 'h-6 w-11'} ${
+        on ? 'bg-snowflake' : 'bg-gray-200'
+      }`}
     >
       <span
-        className={`absolute top-0.5 left-0.5 size-5 rounded-full bg-white shadow transition-transform ${
-          on ? 'translate-x-5' : ''
-        }`}
+        className={`absolute top-0.5 left-0.5 rounded-full bg-white shadow transition-transform ${
+          small ? 'size-3.5' : 'size-5'
+        } ${on ? (small ? 'translate-x-3.5' : 'translate-x-5') : ''}`}
       />
     </button>
   )

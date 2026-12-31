@@ -49,22 +49,32 @@ export default function ProjectPage({
             {industry.name}
           </span>
         )}
-        <ProjectName
-          name={project.name}
-          onSave={async (name) => {
-            await updateProject(project.id, { name })
-            await reload()
-            onRenamed()
-          }}
-        />
+        {project.read_only ? (
+          // Someone else's demo: nothing to change.
+          <div className="flex items-center gap-3">
+            <FolderIcon className="size-7 shrink-0 text-gray-700" />
+            <h1 className="truncate px-2 py-1 text-2xl font-medium">{project.name}</h1>
+          </div>
+        ) : (
+          <ProjectName
+            name={project.name}
+            onSave={async (name) => {
+              await updateProject(project.id, { name })
+              await reload()
+              onRenamed()
+            }}
+          />
+        )}
         <div className="mt-6">{composer}</div>
-        <Instructions
-          text={project.instructions}
-          onSave={async (instructions) => {
-            await updateProject(project.id, { instructions })
-            await reload()
-          }}
-        />
+        {!project.read_only && (
+          <Instructions
+            text={project.instructions}
+            onSave={async (instructions) => {
+              await updateProject(project.id, { instructions })
+              await reload()
+            }}
+          />
+        )}
 
         <h3 className="mt-8 border-b border-gray-200 px-3 pb-2 text-sm font-medium">
           Chats

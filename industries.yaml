@@ -1,6 +1,9 @@
 # Industries (schema and validation: src/data_agent/industries.py).
 #
+# tagline: one line, shown on the industry landing page.
 # suggestions: optional example questions, shown when the industry has no workflows.
+# data_sources: the data_sources.yaml categories a chat can turn off, in the
+# order shown; the others are always on.
 #
 # Workflows are skills: skills/<industry id>/<skill name>/SKILL.md, YAML
 # frontmatter followed by the playbook:
@@ -23,6 +26,8 @@
   name: Asset & Wealth Management
   icon: briefcase
   description: Client prospecting, wealth flows and portfolio risk for asset and wealth managers.
+  tagline: Investment research, portfolio analysis, market intelligence, and more.
+  data_sources: [company-financials, ownership, stock-prices, macro, global-economies, bank-financials, government, research]
   suggestions:
     - Which institutional managers hold the most Apple stock in their latest 13F?
     - Compare the revenue and net income of the five largest US banks over five years
@@ -32,6 +37,8 @@
   name: Banking
   icon: bank
   description: Deposit markets, branch networks, peers and lending, from FDIC and HMDA data.
+  tagline: Bank financial analysis, deposit market intelligence, treasury benchmarking, and more.
+  data_sources: [bank-financials, bank-deposits, mortgage-housing, macro, demographics, climate-disasters, weather, company-financials, stock-prices, ownership, global-economies]
   suggestions:
     - Top 10 banks by deposits in 2026
     - Chart total branch deposits since 2010
@@ -41,6 +48,8 @@
   name: Healthcare & Life Sciences
   icon: health
   description: Clinical trial landscapes and the research literature, for life sciences, providers and payers.
+  tagline: Literature reviews, clinical trial intelligence, biomedical research, and more.
+  data_sources: [clinical-trials, biomedical-literature, healthcare-providers, company-financials, demographics, research, government]
   suggestions:
     - How many interventional trials for GLP-1 drugs started each year since 2015?
     - Which sponsors run the most active oncology trials?

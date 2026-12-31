@@ -1,0 +1,111 @@
+# Data sources: the categories a chat can turn off under the composer
+# (validated by src/data_agent/datasources.py; loaded at server startup).
+#
+#   id            referenced by industries.yaml `data_sources`
+#   name          shown in the Data sources popover
+#   icon          an icon name in web/src/ContextBar.tsx
+#   domains       semantic models (semantic/<domain>.yaml); each in exactly one category
+#   extra_tables  fully qualified tables its models leave out (optional)
+#
+# A table belongs to every category whose domains list it; it is readable
+# while any of them is on. NAME_PIT tables follow NAME. Tables no category
+# covers are refused while any category is off.
+
+- id: company-financials
+  name: Company Financials & Filings
+  icon: filings
+  domains: [sec_financial_statements, companies]
+
+- id: ownership
+  name: Ownership & Holdings
+  icon: ownership
+  domains: [sec]
+  extra_tables:
+    - SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_HOLDING_FILING_INDEX
+    - SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_HOLDING_FILING_ATTRIBUTES
+    - SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_NPORT_PARTC_INVESTMENTS_INDEX
+
+- id: stock-prices
+  name: Stock Prices & FX
+  icon: chart
+  domains: [markets]
+
+- id: bank-financials
+  name: Bank Financials
+  icon: bank
+  domains: [financial_institutions]
+
+- id: bank-deposits
+  name: Branches & Deposits
+  icon: branch
+  domains: [deposits]
+
+- id: mortgage-housing
+  name: Mortgage & Housing
+  icon: home
+  domains: [mortgage_lending, housing]
+
+- id: macro
+  name: Macro & Interest Rates
+  icon: trend
+  domains: [economic_indicators, public_finance]
+
+- id: global-economies
+  name: Global Economies
+  icon: globe
+  domains: [international_economics, canada_uk_statistics]
+
+- id: demographics
+  name: Demographics & Places
+  icon: people
+  domains: [demographics, datacommons, points_of_interest, crime]
+
+- id: weather
+  name: Weather
+  icon: cloud
+  domains: [weather]
+
+- id: climate-disasters
+  name: Climate & Disasters
+  icon: flame
+  domains: [disaster_risk]
+
+- id: energy
+  name: Energy & Emissions
+  icon: bolt
+  domains: [energy]
+
+- id: clinical-trials
+  name: Clinical Trials
+  icon: flask
+  domains: [clinical_trials]
+
+- id: biomedical-literature
+  name: Biomedical Literature
+  icon: book
+  domains: [biomedical_literature]
+
+- id: healthcare-providers
+  name: Healthcare Providers
+  icon: health
+  domains: [healthcare_providers]
+
+- id: research
+  name: Research, Patents & Tech
+  icon: lightbulb
+  domains: [scholarly_research, patents, github]
+
+- id: government
+  name: Government & Nonprofits
+  icon: building
+  domains: [government_contracts, nonprofits, employee_benefit_plans, export_trade]
+
+- id: transportation
+  name: Transportation
+  icon: plane
+  domains: [aviation]
+
+- id: reference
+  name: Geography & Reference
+  icon: map
+  domains: [geography, reference_data]

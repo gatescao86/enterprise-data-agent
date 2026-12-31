@@ -302,7 +302,7 @@ def test_a_pdf_goes_to_claude_as_a_block_and_to_the_screen_as_text(monkeypatch, 
     ]  # fmt: skip
     seen = []
 
-    def stream(messages, system, tool_definitions):
+    def stream(messages, system, tool_definitions, max_tokens=16000):
         seen.append((system, [t["name"] for t in tool_definitions]))
         return replies.pop(0)
         yield  # makes this a generator, like llm.stream
@@ -367,7 +367,7 @@ def test_step_and_old_status_are_not_passed_to_the_tool(monkeypatch, chat):
     fake = lambda **kwargs: seen.update(kwargs) or "ok"  # noqa: E731
     monkeypatch.setitem(tools.FUNCTIONS, "list_tables", fake)
     assert tools.run("list_tables", {"step": 2, "status": "Looking around"}, chat) == "ok"
-    assert seen == {}
+    assert seen == {"access": None}  # only what the server supplies
 
 
 def test_plan_steps_just_confirms(chat):

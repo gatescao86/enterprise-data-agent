@@ -12,6 +12,9 @@ from fastapi.testclient import TestClient
 from data_agent import agent, conversations, schedules, server, workspace
 from data_agent.conversations import Conversation
 
+# A project of the user's own, not made by a workflow.
+PLAIN = {"workflow": False, "demo": False, "read_only": False}
+
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
@@ -489,14 +492,16 @@ def test_create_list_and_open_a_project(client, tmp_path):
     newer = new_project(client, "Newer")
 
     assert client.get("/api/projects").json() == [
-        {"id": newer, "name": "Newer", "industry": "banking"},
-        {"id": older, "name": "Older", "industry": "banking"},
+        {"id": newer, "name": "Newer", "industry": "banking", **PLAIN},
+        {"id": older, "name": "Older", "industry": "banking", **PLAIN},
     ]
     assert client.get(f"/api/projects/{newer}").json() == {
         "id": newer,
         "name": "Newer",
         "instructions": "",
         "industry": "banking",
+        "demo": False,
+        "read_only": False,
         "files": [],
         "conversations": [],
     }
@@ -655,14 +660,37 @@ def test_save_to_project_button(client, fake_agent):
     (server.CONVERSATIONS[chat].workspace / "outputs" / "chart.png").write_bytes(b"png")
     url = f"/api/conversations/{chat}/save-to-project"
 
-    assert client.post(url, json={"path": "outputs/chart.png"}).json() == {"name": "chart.png"}
-    assert client.post(url, json={"path": "outputs/chart.png"}).json() == {"name": "chart (2).png"}
+    assert client.post(url, json={"path": "outputs/chart.png"}).json()["name"] == "chart.png"
+    assert client.post(url, json={"path": "outputs/chart.png"}).json()["name"] == "chart (2).png"
     files = client.get(f"/api/projects/{project_id}").json()["files"]
     assert {f["name"]: f["description"] for f in files} == {
         "chart.png": "Chart deposits",  # the chat's title
         "chart (2).png": "Chart deposits",
     }
     assert {f["source_conversation"] for f in files} == {chat}
+
+
+def test_unsave_deletes_what_the_save_copied(client, fake_agent):
+    project_id = new_project(client)
+    chat = client.post("/api/conversations", json={"project_id": project_id}).json()["id"]
+    outputs = server.CONVERSATIONS[chat].workspace / "outputs"
+    (outputs / "rates.vl.json").write_text("{}")
+    (outputs / "rates.png").write_bytes(b"png")
+    client.put(f"/api/projects/{project_id}/files/rates.csv", content=b"a,b\n1,2\n")
+
+    url = f"/api/conversations/{chat}/save-to-project"
+    saved = client.post(url, json={"path": "outputs/rates.vl.json"}).json()
+    assert saved == {"name": "rates.vl.json", "names": ["rates.vl.json", "rates.png"]}
+
+    def names():
+        return {f["name"] for f in client.get(f"/api/projects/{project_id}").json()["files"]}
+
+    assert names() == {"rates.csv", "rates.vl.json", "rates.png"}
+    # The user's upload is left alone even if named.
+    body = {"names": [*saved["names"], "rates.csv"]}
+    response = client.post(f"/api/conversations/{chat}/unsave-from-project", json=body)
+    assert response.status_code == 200
+    assert names() == {"rates.csv"}
 
 
 def test_save_to_project_button_refusals(client):
@@ -709,7 +737,7 @@ def test_a_project_can_belong_to_an_industry(client):
 
     assert client.get(f"/api/projects/{project_id}").json()["industry"] == "banking"
     listed = client.get("/api/projects").json()
-    assert listed == [{"id": project_id, "name": "Deposits", "industry": "banking"}]
+    assert listed == [{"id": project_id, "name": "Deposits", "industry": "banking", **PLAIN}]
     assert client.post("/api/projects", json={"name": "x", "industry": "nope"}).status_code == 422
 
 
@@ -1101,14 +1129,12 @@ def test_rename_a_chat_and_restore_its_title(client, fake_agent):
     client.post(f"/api/conversations/{conversation_id}/messages", json={"text": "hello there"})
     url = f"/api/conversations/{conversation_id}"
 
-    assert client.patch(url, json={"title": "  Deposit notes "}).json() == {
-        "title": "Deposit notes"
-    }
+    assert client.patch(url, json={"title": "  Deposit notes "}).json()["title"] == "Deposit notes"
     assert client.get(url).json()["title"] == "Deposit notes"
     # persisted
     assert conversations.load_all()[0].title == "Deposit notes"
 
-    assert client.patch(url, json={"title": ""}).json() == {"title": "hello there"}
+    assert client.patch(url, json={"title": ""}).json()["title"] == "hello there"
     assert client.patch("/api/conversations/nope", json={"title": "x"}).status_code == 404
 
 

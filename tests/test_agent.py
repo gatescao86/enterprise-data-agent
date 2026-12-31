@@ -32,7 +32,7 @@ def fake_claude(monkeypatch, *replies, deltas=()):
     queue = list(replies)
     calls = []
 
-    def stream(messages, system, tools, tool_choice=None):
+    def stream(messages, system, tools, tool_choice=None, max_tokens=16000):
         calls.append({"tool_choice": tool_choice, "last": json.loads(json.dumps(messages[-1]))})
         for piece in deltas:
             yield {"type": "text_delta", "text": piece}
@@ -220,7 +220,7 @@ def test_api_error_rolls_back_the_turn(monkeypatch, conversation):
     ask(conversation, "first question")
     before = list(conversation.history)
 
-    def overloaded(messages, system, tools):
+    def overloaded(messages, system, tools, max_tokens=16000):
         raise RuntimeError("API overloaded")
 
     monkeypatch.setattr(llm, "stream", overloaded)
@@ -314,3 +314,10 @@ def test_missing_upload_is_an_error_and_leaves_no_history(monkeypatch, conversat
 
     assert events == [{"type": "error", "message": "ValueError: Uploaded file not found: gone.csv"}]
     assert conversation.history == []
+
+
+def test_the_prompt_sets_the_scope_and_how_to_redirect():
+    scope = agent.SYSTEM_PROMPT.split("# Scope", 1)[1].split("\n# ", 1)[0]
+    assert "out of scope" in scope and "call no tools" in scope
+    assert "suggest" in scope and "workflows" in scope
+    assert agent.SYSTEM_PROMPT.index("# Scope") < agent.SYSTEM_PROMPT.index("# Answering")

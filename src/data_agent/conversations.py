@@ -28,17 +28,27 @@ class Conversation:
     project_id: str | None = None
     industry: str | None = None  # industries.yaml id
     title: str | None = None  # set by a rename; None: derived from the first question
+    disabled_sources: list[str] = field(default_factory=list)  # data_sources.yaml ids
+    owner_id: str = "local"  # users.id; "local" without sign-in
     # Not persisted.
     lock: threading.Lock = field(default_factory=threading.Lock)
     # Not persisted: the browser's last reported IANA time zone.
     timezone: str | None = None
+    # Not persisted: the running turn's usage.RunBudget (None between turns).
+    budget: object = None
 
 
-def new(project_id: str | None = None, industry: str | None = None) -> Conversation:
+def new(
+    project_id: str | None = None, industry: str | None = None, owner_id: str = "local"
+) -> Conversation:
     conversation_id = uuid.uuid4().hex
     workspace_path = workspace.create(conversation_id)
     return Conversation(
-        id=conversation_id, workspace=workspace_path, project_id=project_id, industry=industry
+        id=conversation_id,
+        workspace=workspace_path,
+        project_id=project_id,
+        industry=industry,
+        owner_id=owner_id,
     )
 
 
@@ -46,10 +56,13 @@ def save(conversation: Conversation) -> None:
     """Insert the conversation, or update it if it is already saved."""
     with closing(database.connect()) as db, db:
         db.execute(
-            """INSERT INTO conversations (id, created, history, turns, project_id, industry, title)
-               VALUES (?, ?, ?, ?, ?, ?, ?)
+            """INSERT INTO conversations
+               (id, created, history, turns, project_id, industry, title, disabled_sources,
+                owner_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT (id) DO UPDATE
-               SET history = excluded.history, turns = excluded.turns""",
+               SET history = excluded.history, turns = excluded.turns,
+                   disabled_sources = excluded.disabled_sources""",
             (
                 conversation.id,
                 conversation.created,
@@ -58,6 +71,8 @@ def save(conversation: Conversation) -> None:
                 conversation.project_id,
                 conversation.industry,
                 conversation.title,
+                json.dumps(conversation.disabled_sources),
+                conversation.owner_id,
             ),
         )
 
@@ -66,6 +81,14 @@ def set_title(conversation_id: str, title: str | None) -> None:
     """Save a renamed title (None: derive it from the first question again)."""
     with closing(database.connect()) as db, db:
         db.execute("UPDATE conversations SET title = ? WHERE id = ?", (title, conversation_id))
+
+
+def set_disabled_sources(conversation_id: str, disabled: list[str]) -> None:
+    with closing(database.connect()) as db, db:
+        db.execute(
+            "UPDATE conversations SET disabled_sources = ? WHERE id = ?",
+            (json.dumps(disabled), conversation_id),
+        )
 
 
 def delete(conversation_id: str) -> None:
@@ -80,8 +103,8 @@ def load_all() -> list[Conversation]:
     """Every saved conversation, oldest first."""
     with closing(database.connect()) as db:
         rows = db.execute(
-            "SELECT id, created, history, turns, project_id, industry, title"
-            " FROM conversations ORDER BY created"
+            "SELECT id, created, history, turns, project_id, industry, title, disabled_sources,"
+            " owner_id FROM conversations ORDER BY created"
         ).fetchall()
     return [
         Conversation(
@@ -93,8 +116,20 @@ def load_all() -> list[Conversation]:
             project_id=project_id,
             industry=industry,
             title=title,
+            disabled_sources=json.loads(disabled or "[]"),
+            owner_id=owner_id,
         )
-        for conversation_id, created, history, turns, project_id, industry, title in rows
+        for (
+            conversation_id,
+            created,
+            history,
+            turns,
+            project_id,
+            industry,
+            title,
+            disabled,
+            owner_id,
+        ) in rows
     ]
 
 

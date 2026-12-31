@@ -27,7 +27,7 @@ from pathlib import Path
 
 import yaml
 
-from data_agent import projects, schedules
+from data_agent import datasources, projects, schedules
 
 INDUSTRIES_FILE = Path(__file__).resolve().parents[2] / "industries.yaml"
 SKILLS_DIR = Path(__file__).resolve().parents[2] / "skills"
@@ -98,6 +98,11 @@ def check(industries: list[dict]) -> None:
         for key in ("name", "description", "icon"):
             if not industry.get(key):
                 raise ValueError(f"industry {industry['id']} has no {key}")
+        industry.setdefault("tagline", industry["description"])
+        sources = industry.setdefault("data_sources", [])
+        if not isinstance(sources, list):
+            raise ValueError(f"industry {industry['id']} data_sources must be a list of ids")
+        datasources.check_industry(industry["id"], sources)
         suggestions = industry.setdefault("suggestions", [])
         if not isinstance(suggestions, list) or not all(
             isinstance(s, str) and s.strip() for s in suggestions
@@ -194,12 +199,17 @@ def fill(workflow: dict, inputs: dict[str, str]) -> dict[str, str]:
 
 
 def start(
-    industry_id: str, workflow_id: str, inputs: dict[str, str], project_id: str | None = None
+    industry_id: str,
+    workflow_id: str,
+    inputs: dict[str, str],
+    project_id: str | None = None,
+    owner_id: str = "local",
 ) -> tuple[dict, dict[str, str], "projects.Project"]:
     """Get a workflow run ready: (the workflow, its filled templates, its project).
 
     Makes a project whose instructions are the filled playbook, or, given
     project_id (a rerun, a scheduled run), refills that project's instructions.
+    `owner_id`: the new project's owner (callers check a given project's owner).
 
     LookupError: no such workflow or project. ValueError: a required input is
     missing, or the project belongs to another industry.
@@ -210,7 +220,11 @@ def start(
     filled = fill(workflow, inputs)
     if project_id is None:
         project = projects.create(
-            filled["project_name"][:80], industry=industry_id, instructions=filled["playbook"]
+            filled["project_name"][:80],
+            industry=industry_id,
+            instructions=filled["playbook"],
+            workflow=workflow_id,
+            owner_id=owner_id,
         )
         return workflow, filled, project
     project = projects.get(project_id)
@@ -219,7 +233,22 @@ def start(
     if project.industry != industry_id:
         raise ValueError("That project belongs to another industry.")
     projects.update(project.id, instructions=filled["playbook"])
+    if project.workflow is None:
+        projects.set_workflow(project.id, workflow_id)
     return workflow, filled, project
+
+
+def mark_workflow_projects() -> None:
+    """Record which skill made each project made before projects recorded it:
+    one whose instructions start with the skill's playbook (up to its first input)."""
+    for project in projects.list_all():
+        if project.workflow is not None:
+            continue
+        for industry in cached():
+            for skill in industry["workflows"]:
+                prefix = skill["playbook"].split("{")[0].strip()
+                if len(prefix) >= 20 and project.instructions.startswith(prefix):
+                    projects.set_workflow(project.id, skill["id"])
 
 
 def find_skill(industries: list[dict], name: str) -> tuple[dict, dict] | None:

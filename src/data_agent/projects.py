@@ -25,6 +25,9 @@ class Project:
     instructions: str = ""  # added to the system prompt of the project's chats
     created: float = field(default_factory=time.time)
     industry: str | None = None
+    workflow: str | None = None  # the skill that made it
+    owner_id: str = "local"  # users.id; "local" without sign-in
+    demo: bool = False  # readable by every user (hosted demo)
 
 
 def files_folder(project_id: str) -> Path:
@@ -34,34 +37,57 @@ def files_folder(project_id: str) -> Path:
     return folder
 
 
-def create(name: str, industry: str | None = None, instructions: str = "") -> Project:
-    project = Project(id=uuid.uuid4().hex, name=name, instructions=instructions, industry=industry)
+def create(
+    name: str,
+    industry: str | None = None,
+    instructions: str = "",
+    workflow: str | None = None,
+    owner_id: str = "local",
+) -> Project:
+    project = Project(
+        id=uuid.uuid4().hex,
+        name=name,
+        instructions=instructions,
+        industry=industry,
+        workflow=workflow,
+        owner_id=owner_id,
+    )
     with closing(database.connect()) as db, db:
         db.execute(
-            """INSERT INTO projects (id, name, instructions, created, industry)
-               VALUES (?, ?, ?, ?, ?)""",
-            (project.id, project.name, project.instructions, project.created, project.industry),
+            """INSERT INTO projects (id, name, instructions, created, industry, workflow, owner_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                project.id,
+                project.name,
+                project.instructions,
+                project.created,
+                project.industry,
+                project.workflow,
+                project.owner_id,
+            ),
         )
     files_folder(project.id)
     return project
 
 
+COLUMNS = "id, name, instructions, created, industry, workflow, owner_id, demo"
+
+
+def row_project(row: tuple) -> Project:
+    return Project(*row[:-1], demo=bool(row[-1]))
+
+
 def get(project_id: str) -> Project | None:
     with closing(database.connect()) as db:
-        row = db.execute(
-            "SELECT id, name, instructions, created, industry FROM projects WHERE id = ?",
-            (project_id,),
-        ).fetchone()
-    return Project(*row) if row else None
+        row = db.execute(f"SELECT {COLUMNS} FROM projects WHERE id = ?", (project_id,)).fetchone()
+    return row_project(row) if row else None
 
 
 def list_all() -> list[Project]:
     """Every project, newest first."""
     with closing(database.connect()) as db:
-        rows = db.execute(
-            "SELECT id, name, instructions, created, industry FROM projects ORDER BY created DESC"
-        ).fetchall()
-    return [Project(*row) for row in rows]
+        rows = db.execute(f"SELECT {COLUMNS} FROM projects ORDER BY created DESC").fetchall()
+    return [row_project(row) for row in rows]
 
 
 def update(project_id: str, name: str | None = None, instructions: str | None = None) -> None:
@@ -73,6 +99,16 @@ def update(project_id: str, name: str | None = None, instructions: str | None = 
             db.execute(
                 "UPDATE projects SET instructions = ? WHERE id = ?", (instructions, project_id)
             )
+
+
+def set_demo(project_id: str, demo: bool) -> None:
+    with closing(database.connect()) as db, db:
+        db.execute("UPDATE projects SET demo = ? WHERE id = ?", (int(demo), project_id))
+
+
+def set_workflow(project_id: str, workflow: str) -> None:
+    with closing(database.connect()) as db, db:
+        db.execute("UPDATE projects SET workflow = ? WHERE id = ?", (workflow, project_id))
 
 
 def delete(project_id: str) -> None:
@@ -190,6 +226,17 @@ def delete_file(project_id: str, name: str) -> bool:
     existed = path.is_file() or path.is_symlink()
     path.unlink(missing_ok=True)
     return bool(deleted) or existed
+
+
+def delete_artifact_of(project_id: str, name: str, conversation_id: str) -> bool:
+    """Delete an artifact the given chat saved; False for any other file."""
+    with closing(database.connect()) as db:
+        row = db.execute(
+            """SELECT 1 FROM project_files WHERE project_id = ? AND name = ?
+               AND kind = 'artifact' AND source_conversation = ?""",
+            (project_id, name, conversation_id),
+        ).fetchone()
+    return bool(row) and delete_file(project_id, name)
 
 
 def rename_file(project_id: str, name: str, new_name: str) -> str:

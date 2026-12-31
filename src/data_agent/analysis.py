@@ -8,6 +8,7 @@ The container has:
   - limits on time, memory, CPU and process count
 
 Each call uses a fresh container (--rm); state persists only as workspace files.
+On the hosted demo it runs under gVisor (SANDBOX_RUNTIME=runsc).
 Image: docker build -t data-agent-sandbox sandbox/
 """
 
@@ -39,8 +40,12 @@ def docker_command(name: str, work: Path, project_files: Path | None = None) -> 
     /workspace/project (writes go through the save_to_project tool).
     """
     project_mount = ["-v", f"{project_files}:/workspace/project:ro"] if project_files else []
+    # SANDBOX_RUNTIME=runsc: gVisor, a user-space kernel between the code and the host
+    # (deploy/setup_vm.sh installs it). Docker's default runtime otherwise.
+    runtime = os.environ.get("SANDBOX_RUNTIME", "")
     return [
         "docker", "run",
+        *(["--runtime", runtime] if runtime else []),
         "--rm",                     # delete the container when it exits
         "-i",                       # keep stdin open: the code arrives on stdin
         "--name", name,             # for `docker kill` on timeout

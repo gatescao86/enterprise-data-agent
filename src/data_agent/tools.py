@@ -6,6 +6,9 @@ blocks (PDF, image).
 
 import base64
 import io
+import os
+import re
+import time
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -14,23 +17,30 @@ import pypdf
 
 from data_agent import (
     analysis,
+    config,
     conversations,
+    datasources,
     documents,
     industries,
     projects,
     schedules,
     semantic,
     sheets,
+    usage,
+    users,
     warehouse,
     workspace,
 )
 from data_agent.conversations import Conversation
+from data_agent.datasources import Access
 
 # ---- 1. The functions ---------------------------------------------------------
 
 
-def load_domain(name: str) -> str:
+def load_domain(name: str, access: Access | None = None) -> str:
     # Returns the whole YAML file, comments included.
+    if access:
+        access.check_domain(name)
     return semantic.domain_text(name)
 
 
@@ -53,13 +63,19 @@ def read_guide(name: str) -> str:
     return (GUIDES_DIR / f"{name}.md").read_text()
 
 
-def list_tables() -> str:
+def list_tables(access: Access | None = None) -> str:
     # Names only, to limit tokens.
-    result = warehouse.list_tables()
-    return "\n".join(row[0] for row in result["rows"])
+    names = [row[0] for row in warehouse.list_tables()["rows"]]
+    if access:
+        location = f"{datasources.MAIN_DATABASE}.{datasources.MAIN_SCHEMA}."
+        names = [name for name in names if access.visible(location + name.upper())]
+    return "\n".join(names)
 
 
-def describe_table(table_name: str) -> str:
+def describe_table(table_name: str, access: Access | None = None) -> str:
+    if access:
+        # The same resolution as SQL: a bare name is in the main schema.
+        access.check_sql(f"DESCRIBE TABLE {table_name}")
     result = warehouse.describe_table(table_name)
     if not result["rows"]:
         raise ValueError(f"No table named {table_name}. Use list_tables to see valid names.")
@@ -99,8 +115,10 @@ def best_per_key(rows: list[dict], key: str, limit: int) -> list[dict]:
 
 
 def search_clinical_trials(
-    query: str, trial_status: list[str] | None = None, limit: int = 10
+    query: str, trial_status: list[str] | None = None, limit: int = 10, access: Access | None = None
 ) -> str:
+    if access:
+        access.check_service(TRIALS_SERVICE)
     limit = max(1, min(limit, SEARCH_MAX_RESULTS))
     statuses = trial_status or []
     filters = {"@or": [{"@eq": {"OVERALL_STATUS": s}} for s in statuses]} if statuses else None
@@ -127,7 +145,9 @@ def search_clinical_trials(
     return "\n".join(lines)
 
 
-def search_pubmed(query: str, limit: int = 10) -> str:
+def search_pubmed(query: str, limit: int = 10, access: Access | None = None) -> str:
+    if access:
+        access.check_service(PUBMED_SERVICE)
     limit = max(1, min(limit, SEARCH_MAX_RESULTS))
     columns = ["PMID", "TITLE", "CITATION", "ARTICLE_URL", "CHUNK", "IS_RETRACTED"]
     rows = warehouse.search(PUBMED_SERVICE, query, columns, limit * 3)
@@ -160,10 +180,44 @@ def check_read_only(sql: str) -> None:
     first_word = sql.strip().split(maxsplit=1)[0].upper() if sql.strip() else ""
     if first_word not in ALLOWED_FIRST_WORDS:
         raise ValueError(f"Only read-only queries are allowed, not {first_word or 'empty SQL'}.")
+    if ACCOUNT_INFO.search(sql):
+        raise ValueError(
+            "This query asks about the server's Snowflake account, which isn't available. "
+            "Query the data tables instead."
+        )
 
 
-def run_sql(sql: str, save_as: str | None = None, work: Path | None = None) -> str:
+# Who and where the server's Snowflake connection is: not the model's business.
+# CURRENT_DATE and CURRENT_TIMESTAMP stay allowed.
+ACCOUNT_INFO = re.compile(
+    r"\bCURRENT_(?:ACCOUNT\w*|USER|ROLE|AVAILABLE_ROLES|SECONDARY_ROLES|ORGANIZATION\w*"
+    r"|REGION|SESSION|IP_ADDRESS|CLIENT|WAREHOUSE)\b"
+    r"|\bSYSTEM\$"
+    r"|^\s*SHOW\s+(?!(?:TERSE\s+)?(?:TABLES|VIEWS|COLUMNS|SCHEMAS|DATABASES|OBJECTS)\b)",
+    re.IGNORECASE,
+)
+
+
+def redact(text: str) -> str:
+    """Error text without the server's Snowflake host, account or user, an API key
+    or a request id: sent to the model and shown on the page."""
+    text = re.sub(r"[\w.-]+\.snowflakecomputing\.com", "[Snowflake host]", text)
+    text = re.sub(r"sk-ant-[\w-]+", "[key]", text)
+    text = re.sub(r"\breq_\w+", "[request id]", text)
+    for name in ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER"):
+        for prefix in ("", "CLINICAL_"):
+            value = os.environ.get(prefix + name, "")
+            if len(value) >= 3:
+                text = re.sub(re.escape(value), "[redacted]", text, flags=re.IGNORECASE)
+    return text
+
+
+def run_sql(
+    sql: str, save_as: str | None = None, work: Path | None = None, access: Access | None = None
+) -> str:
     check_read_only(sql)
+    if access:
+        access.check_sql(sql)
     if save_as is None:
         return format_result(warehouse.query(sql, max_rows=SQL_MAX_ROWS))
 
@@ -342,9 +396,16 @@ def save_to_project(
 
 
 def save_output(
-    conversation: Conversation, path: str, description: str, name: str | None = None
+    conversation: Conversation,
+    path: str,
+    description: str,
+    name: str | None = None,
+    copied: list[str] | None = None,
 ) -> str:
-    """Copy one of this chat's output files into its project; returns the name it got."""
+    """Copy one of this chat's output files into its project; returns the name it got.
+
+    `copied` gets every name saved (a chart's picture too)."""
+    copied = [] if copied is None else copied
     if not conversation.project_id:
         raise ValueError("This chat is not in a project.")
     top, _, rest = path.partition("/")
@@ -355,13 +416,16 @@ def save_output(
     final = projects.save_artifact(
         conversation.project_id, source, name or source.name, description, conversation.id
     )
+    copied.append(final)
     # A chart (x.vl.json) is copied with its picture (x.png) under the same name.
     if rest.endswith(".vl.json"):
         picture = workspace.safe_file(outputs, rest.removesuffix(".vl.json") + ".png")
         if picture:
             base, _ = projects.split_name(final)
-            projects.save_artifact(
-                conversation.project_id, picture, f"{base}.png", description, conversation.id
+            copied.append(
+                projects.save_artifact(
+                    conversation.project_id, picture, f"{base}.png", description, conversation.id
+                )
             )
     return final
 
@@ -404,8 +468,16 @@ def manage_schedule(
     the workflow this chat ran uses this chat's project and, unless others are
     given, its inputs; any other workflow gets a new project, like the Run button.
     """
+    owner = conversation.owner_id
+    if config.hosted() and not users.is_owner(owner):
+        raise ValueError("Scheduling is not available in the demo.")
+
+    def owned(schedule: schedules.Schedule) -> bool:
+        project = projects.get(schedule.project_id)
+        return bool(project and project.owner_id == owner)
+
     if action == "list":
-        found = schedules.list_all()
+        found = [s for s in schedules.list_all() if owned(s)]
         return "\n".join(schedule_line(s) for s in found) or "No scheduled workflows yet."
 
     if action == "create":
@@ -434,14 +506,14 @@ def manage_schedule(
         if inputs is None and ran_here:
             inputs = ran_here[-1]["inputs"]
         inputs = {k: str(v) for k, v in (inputs or {}).items()}
-        _, _, project = industries.start(industry, workflow, inputs, project_id)
+        _, _, project = industries.start(industry, workflow, inputs, project_id, owner)
         schedule = schedules.create(project.id, industry, workflow, inputs, repeat)
         return f"Scheduled: {schedule_line(schedule)}. The user manages it in the Scheduled tab."
 
     if schedule_id is None:
         raise ValueError(f"{action} needs schedule_id (action 'list' shows them).")
     schedule = schedules.get(schedule_id)
-    if schedule is None:
+    if schedule is None or not owned(schedule):
         raise ValueError(f"No schedule {schedule_id!r} (action 'list' shows them).")
     if action == "delete":
         schedules.delete(schedule.id)
@@ -899,12 +971,17 @@ def with_step(tool: dict) -> dict:
 
 
 def definitions_for(conversation: Conversation) -> list[dict]:
-    """The tools offered in this chat: save_to_project only inside a project."""
+    """The tools offered in this chat: save_to_project only inside a project, the
+    search tools only when the clinical account is set up, manage_schedule only
+    to owners in the hosted demo."""
     project_tools = [SAVE_TO_PROJECT] if conversation.project_id else []
+    search_tools = SEARCH_TOOLS if warehouse.configured("clinical") else []
+    can_schedule = not config.hosted() or users.is_owner(conversation.owner_id)
     tools = (
         TOOL_DEFINITIONS
-        + SEARCH_TOOLS
-        + [READ_DOCUMENT, EDIT_DOCUMENT, EDIT_SHEET, MANAGE_SCHEDULE]
+        + search_tools
+        + [READ_DOCUMENT, EDIT_DOCUMENT, EDIT_SHEET]
+        + ([MANAGE_SCHEDULE] if can_schedule else [])
         + project_tools
     )
     return [PLAN_STEPS] + [with_step(t) for t in tools]
@@ -931,8 +1008,16 @@ FUNCTIONS = {
 }
 
 
-# Tools that receive the workspace folder or the conversation.
+# Tools that receive the workspace folder, the conversation or the chat's data access.
 NEEDS_WORKSPACE = {"run_sql"}
+NEEDS_ACCESS = {
+    "load_domain",
+    "list_tables",
+    "describe_table",
+    "run_sql",
+    "search_clinical_trials",
+    "search_pubmed",
+}
 NEEDS_CONVERSATION = {
     "run_python",
     "read_document",
@@ -946,15 +1031,55 @@ NEEDS_CONVERSATION = {
 def run(name: str, tool_input: dict, conversation: Conversation):
     """Run the tool Claude asked for. tool_input becomes keyword arguments.
 
-    `work` and `conversation` are supplied by the server. A tool_input key
-    with either name raises TypeError (multiple values for the argument).
+    `work`, `conversation` and `access` are supplied by the server. A
+    tool_input key with one of those names raises TypeError (multiple values
+    for the argument).
     """
     if name not in FUNCTIONS:
         raise ValueError(f"Unknown tool: {name}")
     # display-only fields
     tool_input = {k: v for k, v in tool_input.items() if k not in ("step", "status")}
+    supplied = {}
     if name in NEEDS_WORKSPACE:
-        return FUNCTIONS[name](**tool_input, work=conversation.workspace)
+        supplied["work"] = conversation.workspace
     if name in NEEDS_CONVERSATION:
-        return FUNCTIONS[name](**tool_input, conversation=conversation)
-    return FUNCTIONS[name](**tool_input)
+        supplied["conversation"] = conversation
+    if name in NEEDS_ACCESS:
+        supplied["access"] = datasources.access_for(conversation)
+    budget = conversation.budget if conversation else None
+    if budget is None:
+        return FUNCTIONS[name](**tool_input, **supplied)
+    if name in SNOWFLAKE_TOOLS:
+        return with_sql_budget(budget, lambda: FUNCTIONS[name](**tool_input, **supplied))
+    if name == "run_python":
+        budget.check_sandbox()
+        budget.add_sandbox()
+    return FUNCTIONS[name](**tool_input, **supplied)
+
+
+# Tools that query Snowflake: each call counts as a query against the run's budget.
+SNOWFLAKE_TOOLS = {
+    "list_tables",
+    "describe_table",
+    "run_sql",
+    "search_clinical_trials",
+    "search_pubmed",
+}
+
+
+def with_sql_budget(budget, call):
+    """Run a Snowflake tool within the run's SQL budget: refused when it's used up,
+    the statement timeout capped to the time left, the time it took recorded
+    (also on failure). A stopped warehouse pauses new runs for the day."""
+    budget.check_sql()
+    token = warehouse.STATEMENT_TIMEOUT.set(budget.statement_timeout())
+    start = time.monotonic()
+    try:
+        return call()
+    except Exception as error:
+        if warehouse.MONITOR_STOPPED.search(str(error)):
+            usage.note_snowflake_suspended()
+        raise
+    finally:
+        warehouse.STATEMENT_TIMEOUT.reset(token)
+        budget.add_sql(time.monotonic() - start)

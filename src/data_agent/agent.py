@@ -8,7 +8,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
-from data_agent import industries, llm, projects, semantic, tools, workspace
+from data_agent import datasources, industries, llm, projects, semantic, tools, usage, workspace
 from data_agent.conversations import Conversation
 
 # Task-specific material loads on demand: guides (read_guide), domains
@@ -16,6 +16,20 @@ from data_agent.conversations import Conversation
 # for prompt caching.
 INSTRUCTIONS = """You are a data analyst with read-only access to Snowflake data, and to
 clinical trials and biomedical papers you can search by meaning.
+
+# Scope
+You help with business and research analysis in this workspace:
+- questions the data domains below or the user's files can answer;
+- analyses, charts, reports and spreadsheets built from them;
+- the workflows (skills), schedules and documents in this app, and how to use it.
+Follow-ups, clarifications, greetings and questions about what you can do are in scope.
+
+Anything else is out of scope: general knowledge, news and current events outside the
+data, coding help unrelated to an analysis here, creative writing, and advice for a
+person's own medical, legal or money decisions.
+For these, don't answer, even in part, and call no tools. Reply in two or three
+sentences: say it's outside what you can help with here, say what you can help with, and suggest one or two questions or workflows
+from this workspace they could try instead. Don't lecture or apologize at length.
 
 # Answering a question about data
 1. If the question matches one of the data domains below, call load_domain first, once
@@ -91,11 +105,13 @@ def system_prompt(conversation: Conversation) -> str:
         sections.append(industry)
     if project is not None:
         sections.append(project_section(project, conversation.id))
+    turned_off = datasources.prompt_section(conversation)
+    if turned_off:
+        sections.append(turned_off)
     return "\n\n".join(sections)
 
 
 def industry_section(industry_id: str | None) -> str | None:
-    """One line saying which industry the user works in, or None."""
     industry = industries.find(industries.cached(), industry_id) if industry_id else None
     if industry is None:
         return None
@@ -161,9 +177,9 @@ def readable_size(size: int) -> str:
 # Upper bound on tool rounds per turn.
 MAX_STEPS = 20
 
-# Appended to the last tool results when MAX_STEPS is reached.
+# Appended to the last tool results when the steps or the cost budget run out.
 STEP_LIMIT_NOTE = (
-    "You have reached the step limit for this question: no more tool calls. "
+    "You have reached the step or cost limit for this question: no more tool calls. "
     "Answer now from the results you have. Say clearly what is finished, which "
     "files you saved, and what is not done."
 )
@@ -207,7 +223,7 @@ def run_turn(
         raise
     except Exception as e:
         del history[start:]
-        yield {"type": "error", "message": f"{type(e).__name__}: {e}"}
+        yield {"type": "error", "message": tools.redact(f"{type(e).__name__}: {e}")}
 
 
 def user_content(work: Path, question: str, files: list[str]) -> str | list[dict]:
@@ -239,11 +255,24 @@ def user_content(work: Path, question: str, files: list[str]) -> str | list[dict
 
 
 def agent_loop(conversation: Conversation) -> Iterator[dict]:
+    """Call Claude and run its tools until it answers, within the turn's budget
+    (conversation.budget, a usage.RunBudget, if set): steps, cost and output size.
+    Out of steps or money: one last call with tools disabled."""
     history = conversation.history
-    for _ in range(MAX_STEPS):
+    budget = conversation.budget
+    max_steps = budget.max_steps if budget else MAX_STEPS
+    max_tokens = budget.max_output_tokens if budget else 16000
+    for step in range(max_steps):
+        if step and budget and budget.out_of_money():
+            break
         response = yield from llm.stream(
-            history, system_prompt(conversation), tools.definitions_for(conversation)
+            history,
+            system_prompt(conversation),
+            tools.definitions_for(conversation),
+            max_tokens=max_tokens,
         )
+        if budget:
+            budget.add_llm(response.usage)
         # Stored as plain dicts for JSON persistence.
         content = [block.model_dump(exclude_none=True) for block in response.content]
         history.append({"role": "assistant", "content": content})
@@ -272,17 +301,22 @@ def agent_loop(conversation: Conversation) -> Iterator[dict]:
             results.append(result)
         history.append({"role": "user", "content": results})
 
-    # Out of steps: one final request with tools disabled.
+    # Out of steps (or money): one final request with tools disabled.
+    if budget and budget.stop_reason is None:
+        budget.stop_reason = "steps"
     history[-1]["content"].append({"type": "text", "text": STEP_LIMIT_NOTE})
     response = yield from llm.stream(
         history,
         system_prompt(conversation),
         tools.definitions_for(conversation),
         tool_choice={"type": "none"},
+        max_tokens=usage.WRAP_UP_OUTPUT_TOKENS if budget and budget.enforce else 16000,
     )
+    if budget:
+        budget.add_llm(response.usage)
     text = "".join(block.text for block in response.content if block.type == "text")
     if not text:
-        text = f"[stopped: reached the limit of {MAX_STEPS} steps]"
+        text = f"[stopped: reached the limit of {max_steps} steps]"
     history.append({"role": "assistant", "content": [{"type": "text", "text": text}]})
     yield {"type": "answer", "text": text}
 
@@ -294,7 +328,7 @@ def run_tool_call(block, conversation: Conversation) -> tuple[dict, str]:
         is_error = False
     except Exception as e:
         # Errors are returned to Claude as is_error results.
-        output = f"Error: {e}"
+        output = tools.redact(f"Error: {e}")
         is_error = True
     if isinstance(output, list):
         # Content blocks (PDF, image) go to Claude; the display text omits base64 data.

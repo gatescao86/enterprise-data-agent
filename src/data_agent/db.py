@@ -15,7 +15,9 @@ CREATE TABLE IF NOT EXISTS conversations (
     turns      TEXT NOT NULL,       -- JSON: what the page shows
     project_id TEXT,                -- NULL for a chat outside any project
     industry   TEXT,                -- an id from industries.yaml, or NULL
-    title      TEXT                 -- set by a rename; NULL: from the first question
+    title      TEXT,                -- set by a rename; NULL: from the first question
+    disabled_sources TEXT NOT NULL DEFAULT '[]', -- JSON: data_sources.yaml ids turned off
+    owner_id   TEXT NOT NULL DEFAULT 'local'      -- users.id ('local' without sign-in)
 );
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -23,7 +25,71 @@ CREATE TABLE IF NOT EXISTS projects (
     name         TEXT NOT NULL,
     instructions TEXT NOT NULL DEFAULT '',
     created      REAL NOT NULL,
-    industry     TEXT                -- an id from industries.yaml, or NULL
+    industry     TEXT,               -- an id from industries.yaml, or NULL
+    workflow     TEXT,               -- the skill that made it, or NULL
+    owner_id     TEXT NOT NULL DEFAULT 'local', -- users.id ('local' without sign-in)
+    demo         INTEGER NOT NULL DEFAULT 0     -- 1: readable by every user (hosted demo)
+);
+
+-- Signed-in users (hosted mode only; see auth.py).
+CREATE TABLE IF NOT EXISTS users (
+    id          TEXT PRIMARY KEY,
+    provider    TEXT NOT NULL,       -- 'google' or 'github'
+    provider_id TEXT NOT NULL,       -- the provider's id for the account
+    email       TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    role        TEXT NOT NULL,       -- 'owner' (OWNER_EMAILS) or 'trial'
+    created     REAL NOT NULL,
+    last_seen   REAL NOT NULL,
+    UNIQUE (provider, provider_id)
+);
+
+-- One row per agent run: what it used (see usage.py). Totals are sums of these.
+CREATE TABLE IF NOT EXISTS usage_runs (
+    id                 TEXT PRIMARY KEY,
+    user_id            TEXT NOT NULL,
+    conversation_id    TEXT NOT NULL,
+    kind               TEXT NOT NULL,     -- 'message' or 'scheduled'
+    status             TEXT NOT NULL,     -- 'running', 'done', 'failed', 'abandoned'
+    day                TEXT NOT NULL,     -- UTC date it started, YYYY-MM-DD
+    reserved_cost      REAL NOT NULL DEFAULT 0,  -- held while running (hosted mode)
+    input_tokens       INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens      INTEGER NOT NULL DEFAULT 0,
+    llm_calls          INTEGER NOT NULL DEFAULT 0,
+    cost_usd           REAL NOT NULL DEFAULT 0,  -- estimated from usage_limits' prices
+    sql_queries        INTEGER NOT NULL DEFAULT 0,
+    sql_seconds        REAL NOT NULL DEFAULT 0,
+    est_credits        REAL NOT NULL DEFAULT 0,  -- estimated Snowflake credits
+    sandbox_runs       INTEGER NOT NULL DEFAULT 0,
+    stop_reason        TEXT,              -- the per-run budget that ran out, if any
+    refunded           INTEGER NOT NULL DEFAULT 0, -- 1: not counted toward the user's runs
+    started            REAL NOT NULL,
+    ended              REAL
+);
+CREATE INDEX IF NOT EXISTS usage_runs_day ON usage_runs (day);
+CREATE INDEX IF NOT EXISTS usage_runs_user ON usage_runs (user_id);
+CREATE INDEX IF NOT EXISTS usage_runs_status ON usage_runs (status);
+
+-- Changed limits (usage.LIMITS has the defaults); read on every reservation.
+CREATE TABLE IF NOT EXISTS usage_limits (
+    key     TEXT PRIMARY KEY,
+    value   REAL NOT NULL,
+    updated REAL NOT NULL
+);
+
+-- Usage state, e.g. 'snowflake_paused': the UTC day Snowflake's monitor stopped the warehouse.
+CREATE TABLE IF NOT EXISTS usage_flags (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- Sign-in sessions: the cookie holds the token, the table its SHA-256.
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL,
+    expires    REAL NOT NULL
 );
 
 -- One row per file in workspace/projects/<id>/files/: what the file is, so a
@@ -95,9 +161,21 @@ def migrate(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE conversations ADD COLUMN industry TEXT")
     if "title" not in columns:
         db.execute("ALTER TABLE conversations ADD COLUMN title TEXT")
+    if "disabled_sources" not in columns:
+        db.execute(
+            "ALTER TABLE conversations ADD COLUMN disabled_sources TEXT NOT NULL DEFAULT '[]'"
+        )
+    if "owner_id" not in columns:
+        db.execute("ALTER TABLE conversations ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'")
     columns = [row[1] for row in db.execute("PRAGMA table_info(projects)")]
     if "industry" not in columns:
         db.execute("ALTER TABLE projects ADD COLUMN industry TEXT")
+    if "workflow" not in columns:
+        db.execute("ALTER TABLE projects ADD COLUMN workflow TEXT")
+    if "owner_id" not in columns:
+        db.execute("ALTER TABLE projects ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'")
+    if "demo" not in columns:
+        db.execute("ALTER TABLE projects ADD COLUMN demo INTEGER NOT NULL DEFAULT 0")
     columns = [row[1] for row in db.execute("PRAGMA table_info(proposals)")]
     if "kind" not in columns:
         db.execute("ALTER TABLE proposals ADD COLUMN kind TEXT NOT NULL DEFAULT 'document'")

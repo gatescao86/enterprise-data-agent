@@ -16,6 +16,7 @@ Run: uv run python -m data_agent.warehouse
 import json
 import os
 import re
+from contextvars import ContextVar
 
 import snowflake.connector
 
@@ -23,14 +24,28 @@ from data_agent import config
 
 # Maximum rows fetched per query.
 MAX_ROWS = 200
+# Seconds one statement may run; tools.run lowers it to the run's SQL time left.
+STATEMENT_TIMEOUT: ContextVar[int] = ContextVar("statement_timeout", default=60)
+# Snowflake's message when a resource monitor has stopped the warehouse.
+MONITOR_STOPPED = re.compile(r"resource monitor", re.IGNORECASE)
 
 CLINICAL_DATABASES = ("CLINICAL_TRIALS_RESEARCH_DATABASE", "PUBMED_BIOMEDICAL_RESEARCH_CORPUS")
 # Settings prefix per connection.
 PREFIXES = {"main": "", "clinical": "CLINICAL_"}
 
 
+def configured(connection: str) -> bool:
+    """Whether the connection's account is set (the clinical one is optional)."""
+    return bool(os.environ.get(PREFIXES[connection] + "SNOWFLAKE_ACCOUNT"))
+
+
 def connect(connection: str = "main"):
     """Open a Snowflake connection with key-pair auth."""
+    if connection == "clinical" and not configured("clinical"):
+        raise RuntimeError(
+            "Clinical trials and PubMed data are not set up on this server. "
+            "Tell the user this data is unavailable here."
+        )
     prefix = PREFIXES[connection] + "SNOWFLAKE_"
     return snowflake.connector.connect(
         account=config.get(prefix + "ACCOUNT"),
@@ -42,7 +57,7 @@ def connect(connection: str = "main"):
         schema=config.get(prefix + "SCHEMA"),
         session_parameters={
             "QUERY_TAG": "data-agent",
-            "STATEMENT_TIMEOUT_IN_SECONDS": 60,
+            "STATEMENT_TIMEOUT_IN_SECONDS": STATEMENT_TIMEOUT.get(),
         },
         enable_server_session_keep_alive_auto_detection=False,
     )

@@ -9,6 +9,7 @@ SQL runs on the host and writes into data/. Python runs in a container that
 mounts only this folder, at /workspace.
 """
 
+import os
 import re
 from datetime import date
 from decimal import Decimal
@@ -16,7 +17,11 @@ from pathlib import Path
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[2] / "workspace"
+from data_agent import config  # noqa: F401 (loads .env before WORKSPACE_DIR is read)
+
+# WORKSPACE_DIR: where conversations, projects and the database live (a server's
+# persistent disk); the repo's workspace/ by default.
+ROOT = Path(os.environ.get("WORKSPACE_DIR") or Path(__file__).resolve().parents[2] / "workspace")
 
 # Confines dataset names to data/.
 DATASET_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")

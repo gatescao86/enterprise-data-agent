@@ -13,7 +13,11 @@ client = anthropic.Anthropic(api_key=config.get("ANTHROPIC_API_KEY"))
 
 
 def stream(
-    messages: list[dict], system: str, tools: list[dict], tool_choice: dict | None = None
+    messages: list[dict],
+    system: str,
+    tools: list[dict],
+    tool_choice: dict | None = None,
+    max_tokens: int = 16000,
 ) -> Generator[dict, None, anthropic.types.Message]:
     """Send the conversation and stream Claude's reply as it is written.
 
@@ -31,7 +35,7 @@ def stream(
     options = {"tool_choice": tool_choice} if tool_choice else {}
     with client.messages.stream(
         model=MODEL,
-        max_tokens=16000,
+        max_tokens=max_tokens,
         system=system,
         messages=messages,
         tools=tools,

@@ -4,12 +4,15 @@ Run: uv run python -m data_agent.server
 
     POST /api/conversations                 -> {"id": "..."}
     GET  /api/conversations                 -> [{"id", "title"}], newest first
-    GET  /api/conversations/{id}            -> {"id", "title", "busy", "turns"}
-    PATCH  /api/conversations/{id}          {"title"} -> rename ("" restores the default)
+    GET  /api/conversations/{id}            -> {"id", "title", "busy", "turns", "workflow",
+                                                "disabled_sources", ...}
+    PATCH  /api/conversations/{id}          {"title"?, "disabled_sources"?}
+                                            ("" restores the default title)
     DELETE /api/conversations/{id}          -> 409 while a turn is running
     PUT  /api/conversations/{id}/uploads/{name}  -> upload a file (the raw bytes)
     POST /api/conversations/{id}/messages   -> a stream of Server-Sent Events
-                                               body: {"text", "files": [upload names]}
+                                               body: {"text", "files": [upload names],
+                                                      "disabled_sources"?: [ids]}
     GET  /api/conversations/{id}/files/outputs/{path}  -> an artifact (chart, CSV, ...)
 
     POST   /api/projects                    {"name", "industry", "instructions"?} -> {"id"}
@@ -25,7 +28,8 @@ Run: uv run python -m data_agent.server
     DELETE /api/projects/{id}/files/{name}
     PATCH  /api/projects/{id}/files/{name}  {"name"} -> rename it (same type)
     (POST /api/conversations takes an optional {"project_id"} to start a chat in one.)
-    POST   /api/conversations/{id}/save-to-project  {"path": "outputs/..."} -> {"name"}
+    POST   /api/conversations/{id}/save-to-project  {"path": "outputs/..."} -> {"name", "names"}
+    POST   /api/conversations/{id}/unsave-from-project  {"names"} -> undo that save
 
     GET    /api/files                       -> every file in every project and chat
     GET    /api/conversations/{id}/files/uploads/{name}  -> download an upload
@@ -49,6 +53,18 @@ Run: uv run python -m data_agent.server
     POST   /api/schedules/tick             -> run what is due, for a cloud cron
                                                (Authorization: Bearer <SCHEDULER_TOKEN>)
 
+    GET    /api/me                         -> {"signed_in", "user", "hosted", "live", ...}
+    DELETE /api/me                         -> delete the account with all its data
+    GET    /api/admin/usage                -> usage totals, limits and latest runs (owners)
+    PATCH  /api/admin/limits               {"values": {key: number}} (owners)
+
+A message is refused with 429 {"reason", "message"} when a usage limit is
+reached (usage.py); everything else keeps working.
+
+Hosted mode (AUTH=on, see auth.py): every route acts for the signed-in user,
+who sees only their own chats, projects, files and schedules, plus demo projects
+(read-only). Without it, every request acts as the one local user.
+
 Each agent event is one SSE message:
 
     event: tool_start
@@ -68,19 +84,25 @@ from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from data_agent import (
     agent,
+    auth,
+    config,
     conversations,
+    datasources,
     documents,
     industries,
     projects,
     schedules,
     sheets,
     tools,
+    usage,
+    users,
     workspace,
 )
 from data_agent.conversations import Conversation
@@ -94,6 +116,7 @@ INDUSTRIES: list[dict] = industries.cached()
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Load saved conversations and start the scheduler timer (unless SCHEDULER=off)."""
+    industries.mark_workflow_projects()
     for conversation in conversations.load_all():
         CONVERSATIONS[conversation.id] = conversation
     stop = threading.Event()
@@ -103,7 +126,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     stop.set()
 
 
-app = FastAPI(title="Data Agent", lifespan=lifespan)
+app = FastAPI(title="Data Agent", lifespan=lifespan, dependencies=[Depends(auth.authenticate)])
+app.include_router(auth.router)
 
 
 class WorkflowRun(BaseModel):
@@ -123,6 +147,8 @@ class Message(BaseModel):
     workflow: WorkflowRun | None = None
     # IANA time zone from the browser.
     timezone: str | None = Field(default=None, max_length=64)
+    # The data sources turned off (data_sources.yaml ids); None: unchanged.
+    disabled_sources: list[str] | None = Field(default=None, max_length=50)
 
 
 class NewConversation(BaseModel):
@@ -139,7 +165,7 @@ def create_conversation(body: NewConversation) -> dict:
         raise HTTPException(422, "Choose an industry for the chat.")
     elif industries.find(INDUSTRIES, industry) is None:
         raise HTTPException(422, "No such industry.")
-    conversation = conversations.new(project_id, industry)
+    conversation = conversations.new(project_id, industry, owner_id=auth.user().id)
     conversations.save(conversation)
     CONVERSATIONS[conversation.id] = conversation
     return {"id": conversation.id}
@@ -147,7 +173,7 @@ def create_conversation(body: NewConversation) -> dict:
 
 @app.get("/api/conversations")
 def list_conversations() -> list[dict]:
-    newest_first = reversed(list(CONVERSATIONS.values()))
+    newest_first = [c for c in reversed(list(CONVERSATIONS.values())) if owns(c.owner_id)]
     project_industries = {p.id: p.industry for p in projects.list_all()}
     return [
         {
@@ -163,7 +189,7 @@ def list_conversations() -> list[dict]:
 @app.get("/api/conversations/{conversation_id}")
 def get_conversation(conversation_id: str) -> dict:
     """Everything the page needs to show a conversation again."""
-    conversation = find(conversation_id)
+    conversation = find(conversation_id, write=False)
     return {
         "id": conversation.id,
         "title": title(conversation),
@@ -172,19 +198,43 @@ def get_conversation(conversation_id: str) -> dict:
         "turns": conversation.turns,
         "project_id": conversation.project_id,
         "industry": industry_of(conversation),
+        "workflow": datasources.is_workflow(conversation),
+        "disabled_sources": conversation.disabled_sources,
+        "read_only": not owns(conversation.owner_id),
     }
 
 
 class ConversationChange(BaseModel):
-    title: str = Field(max_length=120)
+    title: str | None = Field(default=None, max_length=120)
+    disabled_sources: list[str] | None = Field(default=None, max_length=50)
 
 
 @app.patch("/api/conversations/{conversation_id}")
-def rename_conversation(conversation_id: str, body: ConversationChange) -> dict:
+def change_conversation(conversation_id: str, body: ConversationChange) -> dict:
+    """Rename the chat, or change the data sources it has turned off."""
     conversation = find(conversation_id)
-    conversation.title = body.title.strip() or None
-    conversations.set_title(conversation.id, conversation.title)
-    return {"title": title(conversation)}
+    if body.disabled_sources is not None:
+        if conversation.lock.locked():
+            raise HTTPException(409, "This conversation is still answering a question.")
+        set_disabled_sources(conversation, body.disabled_sources)
+    if body.title is not None:
+        conversation.title = body.title.strip() or None
+        conversations.set_title(conversation.id, conversation.title)
+    return {"title": title(conversation), "disabled_sources": conversation.disabled_sources}
+
+
+def set_disabled_sources(conversation: Conversation, disabled: list[str]) -> None:
+    """Save the chat's data sources turned off. 422: a workflow chat (its data is
+    predefined), or an id its industry doesn't offer."""
+    if datasources.is_workflow(conversation):
+        raise HTTPException(422, "Workflow chats and projects use the workflow's data sources.")
+    industry = industries.find(INDUSTRIES, industry_of(conversation) or "")
+    offered = industry["data_sources"] if industry else []
+    unknown = [source for source in disabled if source not in offered]
+    if unknown:
+        raise HTTPException(422, f"No data source {unknown[0]!r} for this chat.")
+    conversation.disabled_sources = sorted(set(disabled), key=offered.index)
+    conversations.set_disabled_sources(conversation.id, conversation.disabled_sources)
 
 
 @app.delete("/api/conversations/{conversation_id}")
@@ -206,10 +256,24 @@ def industry_of(conversation: Conversation) -> str | None:
     return project.industry if project else None
 
 
-def find(conversation_id: str) -> Conversation:
+def owns(owner_id: str) -> bool:
+    """Whether the request's user owns a row."""
+    return owner_id == auth.user().id
+
+
+def find(conversation_id: str, write: bool = True) -> Conversation:
+    """The request user's chat. Reading also finds a chat in a demo project;
+    404 for anyone else's, 403 for a change to a demo chat."""
     conversation = CONVERSATIONS.get(conversation_id)
     if conversation is None:
         raise HTTPException(404, "No such conversation.")
+    if owns(conversation.owner_id):
+        return conversation
+    project = projects.get(conversation.project_id) if conversation.project_id else None
+    if project is None or not project.demo:
+        raise HTTPException(404, "No such conversation.")
+    if write:
+        raise HTTPException(403, "Demo projects are read-only.")
     return conversation
 
 
@@ -250,8 +314,13 @@ def send_message(conversation_id: str, message: Message) -> StreamingResponse:
     ):
         raise HTTPException(400, f"No document at {message.document!r}.")
 
+    if message.disabled_sources is not None:
+        if message.workflow:
+            raise HTTPException(422, "A workflow run uses its workflow's data sources.")
+        set_disabled_sources(conversation, message.disabled_sources)
     if message.timezone:
         conversation.timezone = message.timezone
+    budget = reserve_or_429(conversation, "message")
     return ClosingStreamingResponse(
         stream_turn(
             conversation,
@@ -259,6 +328,7 @@ def send_message(conversation_id: str, message: Message) -> StreamingResponse:
             message.files,
             message.document,
             message.workflow.model_dump() if message.workflow else None,
+            budget=budget,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache"},
@@ -284,18 +354,32 @@ class ClosingStreamingResponse(StreamingResponse):
             self.generator.close()
 
 
+def reserve_or_429(conversation: Conversation, kind: str) -> usage.RunBudget:
+    """Reserve a run for the request's user; 429 with the reason when a limit is reached."""
+    try:
+        return usage.reserve(auth.user(), conversation.id, kind)
+    except usage.LimitReached as error:
+        raise HTTPException(429, {"reason": error.reason, "message": str(error)}) from None
+
+
 def stream_turn(
     conversation: Conversation,
     text: str,
     files: list[str] | None = None,
     document: str | None = None,
     workflow: dict | None = None,
+    budget: usage.RunBudget | None = None,
 ):
-    """Run one agent turn, record its events, and send each as an SSE message."""
+    """Run one agent turn, record its events, and send each as an SSE message.
+
+    `budget`: the run reserved for it (usage.reserve), closed when the turn ends."""
     # Acquired inside the generator: the `finally` below releases it.
     if not conversation.lock.acquire(blocking=False):
+        if budget:
+            usage.finish(budget, ok=False)
         yield sse({"type": "error", "message": "This conversation is busy."})
         return
+    conversation.budget = budget
     # Recorded live: a reopened conversation shows the turn in progress.
     events: list[dict] = []
     turn = {"question": text, "files": files or [], "events": events, "at": time.time()}
@@ -306,6 +390,8 @@ def stream_turn(
         # closing(): run_turn's rollback completes before the `finally` below saves.
         with closing(agent.run_turn(conversation, text, files or [], document)) as turn:
             for event in turn:
+                if budget and event["type"] in ("text_delta", "answer"):
+                    budget.wrote_text = True
                 record(events, event)
                 yield sse(event)
         events.append({"type": "done"})
@@ -315,7 +401,10 @@ def stream_turn(
         if not events or events[-1]["type"] not in ("done", "error"):
             # Disconnected mid-turn: recorded for the replayed transcript.
             events.append({"type": "error", "message": "Stopped before finishing."})
+        conversation.budget = None
         try:
+            if budget:
+                usage.finish(budget, ok=events[-1]["type"] == "done")
             # Saved once per turn: the stored history contains only complete turns.
             conversations.save(conversation)
         finally:
@@ -385,7 +474,7 @@ FILE_HEADERS = {
 
 @app.get("/api/conversations/{conversation_id}/files/outputs/{path:path}")
 def get_output_file(conversation_id: str, path: str) -> FileResponse:
-    conversation = find(conversation_id)
+    conversation = find(conversation_id, write=False)
     return file_response(safe_output_path(conversation.workspace, path))
 
 
@@ -421,12 +510,17 @@ class NewProject(BaseModel):
 class ProjectChange(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
     instructions: str | None = Field(default=None, max_length=4000)
+    demo: bool | None = None  # owners only: show it to every user, read-only
 
 
-def find_project(project_id: str) -> projects.Project:
+def find_project(project_id: str, write: bool = True) -> projects.Project:
+    """The request user's project, or (reading) a demo project; 404 for anyone
+    else's, 403 for a change to a demo project."""
     project = projects.get(project_id)
-    if project is None:
+    if project is None or not (owns(project.owner_id) or project.demo):
         raise HTTPException(404, "No such project.")
+    if write and not owns(project.owner_id):
+        raise HTTPException(403, "Demo projects are read-only.")
     return project
 
 
@@ -435,18 +529,36 @@ def create_project(body: NewProject) -> dict:
     if industries.find(INDUSTRIES, body.industry) is None:
         raise HTTPException(422, "No such industry.")
     name = body.name.strip() or "Untitled project"
-    return {"id": projects.create(name, body.industry, body.instructions.strip()).id}
+    project = projects.create(
+        name, body.industry, body.instructions.strip(), owner_id=auth.user().id
+    )
+    return {"id": project.id}
 
 
 @app.get("/api/projects")
 def list_projects() -> list[dict]:
-    return [{"id": p.id, "name": p.name, "industry": p.industry} for p in projects.list_all()]
+    """The user's projects, then the demo projects of others (read-only).
+
+    workflow: made by a prebuilt workflow (its chats have no data sources setting)."""
+    own = [p for p in projects.list_all() if owns(p.owner_id)]
+    demos = [p for p in projects.list_all() if p.demo and not owns(p.owner_id)]
+    return [
+        {
+            "id": p.id,
+            "name": p.name,
+            "industry": p.industry,
+            "workflow": p.workflow is not None,
+            "demo": p.demo,
+            "read_only": not owns(p.owner_id),
+        }
+        for p in own + demos
+    ]
 
 
 @app.get("/api/projects/{project_id}")
 def get_project(project_id: str) -> dict:
     """Everything the project page shows."""
-    project = find_project(project_id)
+    project = find_project(project_id, write=False)
     chats = [c for c in CONVERSATIONS.values() if c.project_id == project.id]
     chats.sort(key=last_active, reverse=True)
     return {
@@ -454,6 +566,8 @@ def get_project(project_id: str) -> dict:
         "name": project.name,
         "instructions": project.instructions,
         "industry": project.industry,
+        "demo": project.demo,
+        "read_only": not owns(project.owner_id),
         "files": projects.list_files(project.id),
         "conversations": [
             {"id": c.id, "title": title(c), "updated": last_active(c)} for c in chats
@@ -464,6 +578,10 @@ def get_project(project_id: str) -> dict:
 @app.patch("/api/projects/{project_id}")
 def change_project(project_id: str, body: ProjectChange) -> dict:
     find_project(project_id)
+    if body.demo is not None:
+        if not auth.user().is_owner:
+            raise HTTPException(403, "Only owners can show projects as demos.")
+        projects.set_demo(project_id, body.demo)
     name = body.name.strip() if body.name is not None else None
     projects.update(project_id, name=name or None, instructions=body.instructions)
     return {"ok": True}
@@ -474,6 +592,13 @@ def delete_project(project_id: str) -> dict:
     """Delete the project with its files, chats and schedules. 409 while any of
     its chats is running a turn."""
     find_project(project_id)
+    remove_project(project_id)
+    return {"ok": True}
+
+
+def remove_project(project_id: str) -> None:
+    """Delete a project with its files, chats and schedules. 409 while any of its
+    chats is running a turn."""
     chats = [c for c in CONVERSATIONS.values() if c.project_id == project_id]
     # Held until deletion: no turn can start meanwhile.
     held = []
@@ -490,7 +615,6 @@ def delete_project(project_id: str) -> dict:
         CONVERSATIONS.pop(chat.id, None)
         conversations.delete(chat.id)
     projects.delete(project_id)
-    return {"ok": True}
 
 
 @app.put("/api/projects/{project_id}/files/{name}")
@@ -504,7 +628,7 @@ async def upload_project_file(project_id: str, name: str, request: Request) -> d
 
 @app.get("/api/projects/{project_id}/files/{name}")
 def get_project_file(project_id: str, name: str) -> FileResponse:
-    find_project(project_id)
+    find_project(project_id, write=False)
     return file_response(workspace.safe_file(projects.files_folder(project_id), name))
 
 
@@ -518,9 +642,27 @@ def save_to_project(conversation_id: str, body: SaveRequest) -> dict:
     conversation = find(conversation_id)
     try:
         description = title(conversation) if conversation.turns else ""
-        return {"name": tools.save_output(conversation, body.path, description)}
+        copied: list[str] = []
+        name = tools.save_output(conversation, body.path, description, copied=copied)
+        return {"name": name, "names": copied}
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
+
+
+class UnsaveRequest(BaseModel):
+    names: list[str] = Field(min_length=1, max_length=5)
+
+
+@app.post("/api/conversations/{conversation_id}/unsave-from-project")
+def unsave_from_project(conversation_id: str, body: UnsaveRequest) -> dict:
+    """Undo a save: delete the project files this chat saved under these names
+    (the `names` save-to-project returned). Other files are left alone."""
+    conversation = find(conversation_id)
+    if not conversation.project_id:
+        raise HTTPException(400, "This chat is not in a project.")
+    for name in body.names:
+        projects.delete_artifact_of(conversation.project_id, name, conversation.id)
+    return {"ok": True}
 
 
 @app.delete("/api/projects/{project_id}/files/{name}")
@@ -558,6 +700,8 @@ def list_all_files() -> list[dict]:
     project_industries = {}
     files = []
     for project in projects.list_all():
+        if not owns(project.owner_id):
+            continue
         names[project.id] = project.name
         project_industries[project.id] = project.industry
         folder = projects.files_folder(project.id)
@@ -580,6 +724,8 @@ def list_all_files() -> list[dict]:
                 }
             )
     for conversation in CONVERSATIONS.values():
+        if not owns(conversation.owner_id):
+            continue
         industry = conversation.industry or project_industries.get(conversation.project_id or "")
         for origin, top in (("upload", "uploads"), ("generated", "outputs")):
             folder = conversation.workspace / top
@@ -615,7 +761,7 @@ def list_all_files() -> list[dict]:
 
 @app.get("/api/conversations/{conversation_id}/files/uploads/{name}")
 def get_upload_file(conversation_id: str, name: str) -> FileResponse:
-    conversation = find(conversation_id)
+    conversation = find(conversation_id, write=False)
     return file_response(workspace.safe_file(conversation.workspace / "uploads", name))
 
 
@@ -660,7 +806,9 @@ def save_document(file: Path, body: DocumentSave) -> dict:
 
 @app.get("/api/conversations/{conversation_id}/documents/{path:path}")
 def get_chat_document(conversation_id: str, path: str) -> dict:
-    return documents.read(document_or_404(documents.in_chat(find(conversation_id), path)))
+    return documents.read(
+        document_or_404(documents.in_chat(find(conversation_id, write=False), path))
+    )
 
 
 @app.put("/api/conversations/{conversation_id}/documents/{path:path}")
@@ -674,7 +822,7 @@ def put_chat_document(conversation_id: str, path: str, body: DocumentSave) -> di
 
 @app.get("/api/projects/{project_id}/documents/{name}")
 def get_project_document(project_id: str, name: str) -> dict:
-    find_project(project_id)
+    find_project(project_id, write=False)
     file = documents.locate(projects.files_folder(project_id), name)
     return documents.read(document_or_404(file))
 
@@ -711,7 +859,7 @@ def sheet_or_404(file: Path | None) -> Path:
 
 @app.get("/api/conversations/{conversation_id}/sheets/{path:path}")
 def get_chat_sheet(conversation_id: str, path: str) -> dict:
-    return sheets.read(sheet_or_404(sheets.in_chat(find(conversation_id), path)))
+    return sheets.read(sheet_or_404(sheets.in_chat(find(conversation_id, write=False), path)))
 
 
 @app.post("/api/conversations/{conversation_id}/sheets/{path:path}")
@@ -724,7 +872,7 @@ def post_chat_sheet(conversation_id: str, path: str, body: SheetSave) -> dict:
 
 @app.get("/api/projects/{project_id}/sheets/{name}")
 def get_project_sheet(project_id: str, name: str) -> dict:
-    find_project(project_id)
+    find_project(project_id, write=False)
     return sheets.read(sheet_or_404(sheets.locate(projects.files_folder(project_id), name)))
 
 
@@ -738,7 +886,7 @@ def post_project_sheet(project_id: str, name: str, body: SheetSave) -> dict:
 def list_proposals(conversation_id: str) -> list[dict]:
     """The agent's changes still waiting for review, one per file. A
     spreadsheet's come with the review (each change in words, and a preview)."""
-    conversation = find(conversation_id)
+    conversation = find(conversation_id, write=False)
     result = []
     for p in documents.pending(conversation_id):
         if p.kind == "sheet":
@@ -793,9 +941,15 @@ def resolve_proposal(conversation_id: str, proposal_id: str, body: Resolution) -
 @app.get("/api/industries")
 def list_industries() -> list[dict]:
     # reference.md is omitted: only the agent reads it.
+    sources = datasources.by_id()
+    unavailable = datasources.unavailable()
+    shown = ("id", "name", "icon")
     return [
         {**industry, "workflows": [
             {k: v for k, v in w.items() if k != "reference"} for w in industry["workflows"]
+        ], "data_sources": [
+            {k: sources[s][k] for k in shown}
+            for s in industry["data_sources"] if s not in unavailable
         ]}
         for industry in INDUSTRIES
     ]  # fmt: skip
@@ -821,9 +975,14 @@ def start_workflow(industry_id: str, workflow_id: str, body: WorkflowStart) -> d
 def start_or_raise(
     industry_id: str, workflow_id: str, inputs: dict[str, str], project_id: str | None
 ) -> tuple[dict, dict[str, str], projects.Project]:
-    """industries.start(), with its errors as HTTP errors."""
+    """industries.start() for the request's user, with its errors as HTTP errors.
+    A given project must be the user's."""
+    if project_id is not None:
+        find_project(project_id)
     try:
-        return industries.start(industry_id, workflow_id, inputs, project_id)
+        return industries.start(
+            industry_id, workflow_id, inputs, project_id, owner_id=auth.user().id
+        )
     except LookupError as error:
         raise HTTPException(404, str(error)) from None
     except ValueError as error:
@@ -881,6 +1040,7 @@ def tick() -> int:
     if not TICKING.acquire(blocking=False):
         return 0  # a tick is already running in this process
     try:
+        purge_inactive_trials()
         ran = 0
         schedules.fail_stuck(time.time())
         for schedule in schedules.due(time.time()):
@@ -900,7 +1060,11 @@ def run_scheduled(schedule: schedules.Schedule) -> None:
         workflow, filled, project = industries.start(
             schedule.industry, schedule.workflow_id, schedule.inputs, schedule.project_id
         )
-        conversation = conversations.new(project.id, schedule.industry)
+        owner = users.get(project.owner_id)
+        if owner is None:
+            raise LookupError("The project's owner no longer exists.")
+        conversation = conversations.new(project.id, schedule.industry, project.owner_id)
+        budget = usage.reserve(owner, conversation.id, "scheduled")  # LimitReached: failed
         conversations.save(conversation)
         CONVERSATIONS[conversation.id] = conversation
         conversation_id = conversation.id
@@ -911,7 +1075,8 @@ def run_scheduled(schedule: schedules.Schedule) -> None:
             "inputs": schedule.inputs,
             "scheduled": schedule.id,
         }
-        for _ in stream_turn(conversation, filled["prompt"] + SCHEDULED_NOTE, workflow=run):
+        prompt = filled["prompt"] + SCHEDULED_NOTE
+        for _ in stream_turn(conversation, prompt, workflow=run, budget=budget):
             pass
         events = conversation.turns[-1]["events"] if conversation.turns else []
         if events and not any(event["type"] == "error" for event in events):
@@ -976,20 +1141,33 @@ def checked_repeat(**fields) -> dict:
 
 
 def find_schedule(schedule_id: str) -> schedules.Schedule:
+    """The request user's schedule (one in their project); 404 for anyone else's."""
     schedule = schedules.get(schedule_id)
-    if schedule is None:
+    if schedule is None or not owns_project(schedule.project_id):
         raise HTTPException(404, "No such schedule.")
     return schedule
 
 
+def owns_project(project_id: str) -> bool:
+    project = projects.get(project_id)
+    return bool(project and owns(project.owner_id))
+
+
+def check_can_schedule() -> None:
+    """In the hosted demo, only owners schedule runs (each run costs a question)."""
+    if config.hosted() and not auth.user().is_owner:
+        raise HTTPException(403, "Scheduling is not available in the demo.")
+
+
 @app.get("/api/schedules")
 def list_schedules() -> list[dict]:
-    return [schedule_json(s) for s in schedules.list_all()]
+    return [schedule_json(s) for s in schedules.list_all() if owns_project(s.project_id)]
 
 
 @app.post("/api/schedules")
 def create_schedule(body: ScheduleCreate) -> dict:
     """Schedule a workflow in the given project, or in a new one."""
+    check_can_schedule()
     repeat = checked_repeat(
         frequency=body.frequency,
         time=body.time,
@@ -1008,6 +1186,7 @@ def create_schedule(body: ScheduleCreate) -> dict:
 def update_schedule(schedule_id: str, body: ScheduleUpdate) -> dict:
     """Change when it runs, its inputs, or pause (enabled: false) / resume it."""
     schedule = find_schedule(schedule_id)
+    check_can_schedule()
     changes = body.model_dump(include={"frequency", "time", "timezone", "weekday", "day"})
     try:
         repeat = schedules.change(schedule.repeat, **changes)
@@ -1027,16 +1206,14 @@ def update_schedule(schedule_id: str, body: ScheduleUpdate) -> dict:
 def schedule_runs(schedule_id: str) -> list[dict]:
     """The runs of the schedule's workflow in its project (manual runs
     included), newest first."""
-    schedule = schedules.get(schedule_id)
-    if schedule is None:
-        raise HTTPException(status_code=404, detail="No such schedule")
+    schedule = find_schedule(schedule_id)
     return conversations.runs_of(schedule.project_id, schedule.workflow_id)
 
 
 @app.delete("/api/schedules/{schedule_id}")
 def delete_schedule(schedule_id: str) -> dict:
-    if not schedules.delete(schedule_id):
-        raise HTTPException(404, "No such schedule.")
+    find_schedule(schedule_id)
+    schedules.delete(schedule_id)
     return {"ok": True}
 
 
@@ -1044,6 +1221,7 @@ def delete_schedule(schedule_id: str) -> dict:
 def run_schedule_now(schedule_id: str) -> dict:
     """Make it due and tick in the background. The regular next run time is kept."""
     find_schedule(schedule_id)
+    check_can_schedule()
     schedules.run_soon(schedule_id)
     threading.Thread(target=tick, daemon=True).start()
     return {"ok": True}
@@ -1062,6 +1240,116 @@ def tick_endpoint(authorization: str | None = Header(default=None)) -> dict:
     if not hmac.compare_digest((authorization or "").encode(), f"Bearer {token}".encode()):
         raise HTTPException(401, "Wrong or missing token.")
     return {"ran": tick()}
+
+
+# ---- The signed-in user ---------------------------------------------------------
+
+
+@app.get("/api/me")
+def me() -> dict:
+    """Who is signed in. Open without sign-in: the page shows its sign-in screen
+    when signed_in is false."""
+    current = auth.CURRENT.get()
+    providers = [p for p in auth.PROVIDERS if os.environ.get(f"{p.upper()}_CLIENT_ID")]
+    if current is None:
+        return {"signed_in": False, "hosted": config.hosted(), "providers": providers}
+    return {
+        "signed_in": True,
+        "hosted": config.hosted(),
+        "user": {"name": current.name, "email": current.email, "role": current.role},
+        # Whether a question can be asked now; why not otherwise.
+        "live": usage.availability(current),
+    }
+
+
+# ---- Usage and limits (owners) ---------------------------------------------------
+
+
+def check_owner() -> None:
+    if not auth.user().is_owner:
+        raise HTTPException(403, "Only owners can see usage and change limits.")
+
+
+@app.get("/api/admin/usage")
+def usage_report() -> dict:
+    """Totals today and ever, every limit, the latest runs."""
+    check_owner()
+    return usage.report()
+
+
+class LimitChanges(BaseModel):
+    values: dict[str, float] = Field(min_length=1, max_length=50)
+
+
+@app.patch("/api/admin/limits")
+def change_limits(body: LimitChanges) -> dict:
+    """Change limits; each applies from the next run (no redeploy)."""
+    check_owner()
+    unknown = [key for key in body.values if key not in usage.LIMITS]
+    if unknown:
+        raise HTTPException(422, f"No limit named {unknown[0]!r}.")
+    try:
+        for key, value in body.values.items():
+            usage.set_limit(key, value)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    return usage.report(recent=0)
+
+
+@app.delete("/api/me")
+def delete_me() -> dict:
+    """Delete the signed-in account with its projects, chats and files."""
+    current = auth.user()
+    if current.id == users.LOCAL.id:
+        raise HTTPException(400, "There is no account to delete without sign-in.")
+    remove_user(current.id)
+    return {"ok": True}
+
+
+def remove_user(user_id: str) -> None:
+    """Delete a user with their projects, chats and files. 409 while one of
+    their chats is running a turn. Their usage rows stay, for the totals."""
+    for project in projects.list_all():
+        if project.owner_id == user_id:
+            remove_project(project.id)
+    for conversation in list(CONVERSATIONS.values()):
+        if conversation.owner_id == user_id:
+            CONVERSATIONS.pop(conversation.id, None)
+            conversations.delete(conversation.id)
+    users.delete(user_id)
+
+
+# Hosted demo: trial accounts unused this long are deleted with their data.
+TRIAL_RETENTION_DAYS = 30
+
+
+def purge_inactive_trials() -> int:
+    """Delete trial accounts not seen for TRIAL_RETENTION_DAYS (hosted mode, at
+    most once a UTC day; called by tick()). Returns how many were deleted."""
+    if not config.hosted() or not usage.claim_daily("purge_inactive_trials"):
+        return 0
+    deleted = 0
+    for user in users.inactive_trials(time.time() - TRIAL_RETENTION_DAYS * 86400):
+        try:
+            remove_user(user.id)
+            deleted += 1
+        except HTTPException:
+            pass  # a chat is running: next time
+    return deleted
+
+
+# The built web app (cd web && npm run build), served last so /api routes win.
+# In development, Vite serves it on :5173 instead.
+WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
+
+
+@app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+def no_such_route(path: str) -> None:
+    raise HTTPException(404, "No such API route.")
+
+
+if WEB_DIST.is_dir():
+    app.mount("/", StaticFiles(directory=WEB_DIST, html=True), name="web")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ Inputs (column names are matched case-insensitively):
   events  structure changes of the bank: transaction_date, name_predecessor,
           category_predecessor, transformation_type
 
-Rules (rationale in the skill's reference.md):
+Rules:
   - Dates: each quarter-end uses H.8's last Wednesday on or before it (<= 6
     days earlier); both sides are then end-of-period, unadjusted levels.
   - Year-over-year growth is the headline. The benchmark's is the Fed's

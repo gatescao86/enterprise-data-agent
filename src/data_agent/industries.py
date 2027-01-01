@@ -9,7 +9,9 @@ deliverables, inputs, project_name, prompt, summary, how_it_works, optional
 schedule_hint such as {frequency: quarterly, day: 15, time: "08:00"}) followed
 by the playbook. `description` is for the agent's skill index; `summary` and
 `how_it_works` ({method, steps, limitations}) are shown on the page. An input
-may have options, a default, and advanced: true.
+may have options, a default, advanced: true, a pick list (list: bank, picked
+from lookups.py), multiple: true (up to MAX_PICKS values joined by " | "), and
+depends_on: another input whose value filters the list (a county by its state).
 
 Starting a workflow creates a project whose instructions are the filled
 playbook. In any chat, the agent can load a skill with read_skill.
@@ -27,12 +29,15 @@ from pathlib import Path
 
 import yaml
 
-from data_agent import datasources, projects, schedules
+from data_agent import datasources, lookups, projects, schedules
 
 INDUSTRIES_FILE = Path(__file__).resolve().parents[2] / "industries.yaml"
 SKILLS_DIR = Path(__file__).resolve().parents[2] / "skills"
 TEMPLATES = ("project_name", "prompt", "playbook")
 MAX_INPUT_LENGTH = 100
+MAX_PICK_LENGTH = 200  # a value from a pick list, which carries ids
+MAX_PICKS = 5
+PICK_SEPARATOR = " | "
 INPUT_TYPES = ("text", "file")  # file: uploaded to the project by the page; the value is its name
 NOT_GIVEN = "(not given)"
 DEFAULT_SCHEDULE_HINT = {"frequency": "weekly", "weekday": 0, "time": "09:00"}
@@ -43,8 +48,9 @@ WORKFLOW_RULES = (
     "Your final chat answer is short: 3-5 bullets, one sentence each (under 25 words), "
     "each a key finding with its number. Add nothing else, except one short clause on a "
     "choice you made if needed (e.g. which bank or group). No intro paragraph, no "
-    "definitions, thresholds, methodology, data-quality notes, caveats or sources: those "
-    "go in the report. Don't list the deliverables: the page shows them above your answer. "
+    "definitions, thresholds, methodology, data-quality notes or caveats: those go in the "
+    "report. End each bullet with its [n] citation marker and finish with the Sources list "
+    "(see # Citations). Don't list the deliverables: the page shows them above your answer. "
     "If an input is ambiguous or you need the user to choose, ask in the chat and stop "
     "until they answer."
 )
@@ -120,6 +126,10 @@ def check(industries: list[dict]) -> None:
             declared = {item["name"] for item in workflow.setdefault("inputs", [])}
             for item in workflow["inputs"]:
                 check_input(where, item)
+                if "depends_on" in item and item["depends_on"] not in declared - {item["name"]}:
+                    raise ValueError(
+                        f"workflow {where} input {item['name']} depends on an unknown input"
+                    )
             deliverables = workflow.setdefault("deliverables", [])
             if not isinstance(deliverables, list) or not all(
                 isinstance(d, str) for d in deliverables
@@ -171,6 +181,41 @@ def check_input(where: str, item: dict) -> None:
             raise ValueError(f"workflow {where} input {name} default is not one of its options")
     if not isinstance(item.get("advanced", False), bool):
         raise ValueError(f"workflow {where} input {name} advanced must be true or false")
+    if "list" in item and item["list"] not in lookups.names():
+        raise ValueError(f"workflow {where} input {name} has an unknown list")
+    if not isinstance(item.get("multiple", False), bool):
+        raise ValueError(f"workflow {where} input {name} multiple must be true or false")
+
+
+def picks(value: str) -> list[str]:
+    """The values of a multiple input."""
+    return [part.strip() for part in value.split(PICK_SEPARATOR.strip()) if part.strip()]
+
+
+def check_picks(workflow: dict, inputs: dict[str, str]) -> None:
+    """Every pick-list input's value is in its list (each value, if multiple).
+    Raises ValueError. Only for runs started from the page: scheduled runs keep
+    the values they were saved with."""
+    for item in workflow["inputs"]:
+        value = str(inputs.get(item["name"], "")).strip()
+        if not value and item.get("required"):
+            raise ValueError(f"{item['label']} is required")
+        if not value or ("list" not in item and not (item.get("options") and item.get("multiple"))):
+            continue
+        values = picks(value) if item.get("multiple") else [value]
+        if len(values) > MAX_PICKS:
+            raise ValueError(f"{item['label']}: pick at most {MAX_PICKS}")
+        for one in values:
+            if "list" not in item:
+                if one not in item["options"]:
+                    raise ValueError(f"{item['label']}: pick a value from the list")
+                continue
+            entry = lookups.find(item["list"], one)
+            if entry is None:
+                raise ValueError(f"{item['label']}: pick a value from the list")
+            parent = str(inputs.get(item.get("depends_on", ""), "")).strip()
+            if parent and entry.get("state", parent) != parent:
+                raise ValueError(f"{item['label']}: pick one in {parent}")
 
 
 def find(industries: list[dict], industry_id: str, workflow_id: str | None = None) -> dict | None:
@@ -189,7 +234,10 @@ def fill(workflow: dict, inputs: dict[str, str]) -> dict[str, str]:
     """
     values = {}
     for item in workflow["inputs"]:
-        value = " ".join(str(inputs.get(item["name"], "")).split())[:MAX_INPUT_LENGTH]
+        limit = MAX_PICK_LENGTH if "list" in item else MAX_INPUT_LENGTH
+        if item.get("multiple"):
+            limit = (limit + len(PICK_SEPARATOR)) * MAX_PICKS
+        value = " ".join(str(inputs.get(item["name"], "")).split())[:limit]
         if not value and item.get("required"):
             raise ValueError(f"{item['label']} is required")
         values[item["name"]] = value or NOT_GIVEN

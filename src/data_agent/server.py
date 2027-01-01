@@ -38,6 +38,7 @@ Run: uv run python -m data_agent.server
     GET    /api/industries                 -> industries.yaml: industries, each with its
                                                workflows (skills/<industry>/<name>/SKILL.md)
     POST   /api/industries/{id}/workflows/{workflow id}/start  {"inputs": {...}}
+    GET    /api/lookups/{list}?q=&state=             -> {"built", "items": [{value, label, detail}]}
                                             -> {"project_id", "prompt"}: a new project
                                                with the workflow's playbook as instructions
 
@@ -97,6 +98,7 @@ from data_agent import (
     datasources,
     documents,
     industries,
+    lookups,
     projects,
     schedules,
     sheets,
@@ -938,6 +940,14 @@ def resolve_proposal(conversation_id: str, proposal_id: str, body: Resolution) -
         raise HTTPException(404, str(e)) from None
 
 
+@app.get("/api/lookups/{name}")
+def search_lookup(name: str, q: str = "", state: str | None = None, limit: int = 20) -> dict:
+    """Search a workflow input's pick list (lookups.py)."""
+    if name not in lookups.names():
+        raise HTTPException(404, f"No list named {name}")
+    return {"built": lookups.load()["built"], "items": lookups.search(name, q[:100], state, limit)}
+
+
 @app.get("/api/industries")
 def list_industries() -> list[dict]:
     # reference.md is omitted: only the agent reads it.
@@ -967,7 +977,16 @@ def start_workflow(industry_id: str, workflow_id: str, body: WorkflowStart) -> d
     instructions refilled), and the first question to ask in it.
 
     The browser then starts a chat in the project and sends the question.
+    Pick-list inputs must hold values from their lists.
     """
+    if body.project_id is not None:
+        find_project(body.project_id)
+    workflow = industries.find(industries.cached(), industry_id, workflow_id)
+    if workflow is not None:
+        try:
+            industries.check_picks(workflow, body.inputs)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
     _, filled, project = start_or_raise(industry_id, workflow_id, body.inputs, body.project_id)
     return {"project_id": project.id, "prompt": filled["prompt"]}
 

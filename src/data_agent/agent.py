@@ -4,18 +4,31 @@ run_turn yields events (text deltas, tool start/end, answer, error); callers
 render them (the CLI prints, the server streams SSE).
 """
 
+import logging
 import time
 from collections.abc import Iterator
 from pathlib import Path
 
-from data_agent import datasources, industries, llm, projects, semantic, tools, usage, workspace
+from data_agent import (
+    citations,
+    datasources,
+    industries,
+    llm,
+    projects,
+    semantic,
+    tools,
+    usage,
+    workspace,
+)
 from data_agent.conversations import Conversation
+
+log = logging.getLogger(__name__)
 
 # Task-specific material loads on demand: guides (read_guide), domains
 # (load_domain), skills (read_skill). Must stay byte-identical across requests
 # for prompt caching.
-INSTRUCTIONS = """You are a data analyst with read-only access to Snowflake data, and to
-clinical trials and biomedical papers you can search by meaning.
+INSTRUCTIONS = """You are an analyst with read-only access to Snowflake curated data,
+clinical trials and biomedical papers.
 
 # Scope
 You help with business and research analysis in this workspace:
@@ -28,8 +41,8 @@ Anything else is out of scope: general knowledge, news and current events outsid
 data, coding help unrelated to an analysis here, creative writing, and advice for a
 person's own medical, legal or money decisions.
 For these, don't answer, even in part, and call no tools. Reply in two or three
-sentences: say it's outside what you can help with here, say what you can help with, and suggest one or two questions or workflows
-from this workspace they could try instead. Don't lecture or apologize at length.
+sentences: say it's outside what you can help with here, what you can help with, and suggest one or two questions or workflows
+from the specific industry they could try instead. Don't lecture or apologize at length.
 
 # Answering a question about data
 1. If the question matches one of the data domains below, call load_domain first, once
@@ -43,7 +56,7 @@ from this workspace they could try instead. Don't lecture or apologize at length
    biomedical_literature domain, then search with search_clinical_trials or search_pubmed
    as the domain describes.
 5. Answer only from the results of your queries, searches, code and files. Never invent
-   numbers. Cite papers by title and citation, and trials by NCT id.
+   numbers. Cite every number and fact as # Citations says.
 
 # Schedules
 To run a workflow again on its own (daily, weekly, monthly, quarterly), use
@@ -74,9 +87,40 @@ Before your first chart or map in a chat, call read_guide("visualization") and f
 - For a quick question, skip the plan and leave out `step`.
 
 # The final answer
-Keep it short: lead with the answer, then mention the table(s) you used. The chat shows
-the files you saved in outputs/ (their final versions) under your answer, so don't list
-their paths; refer to them in words if needed ("the map below")."""
+Lead with findings, not methodology.
+- Do not narrate tool usage, execution steps, default settings,
+  or routine decisions.
+- Omit technical identifiers unless explicitly requested.
+- Avoid introductory filler and redundant conclusions.
+- Use concise, professional language.
+
+# Citations
+An answer that states numbers or facts from data, files or papers cites them:
+- Put [n] right after each key number or fact (the markers show as superscripts). An
+  answer with a Sources list but no [n] markers is incomplete.
+- Cite where the data comes from, not how a number was calculated. One source (the
+  same publisher and dataset) is one entry and one number, however many queries or
+  calculations used it. A figure computed from a source (a share, a change, HHI) cites
+  that source.
+- Group, don't repeat: when consecutive sentences or bullets come from the same source,
+  one marker at the end of the group (or in a table's title line) covers them. Add a
+  marker again where the source changes or a new section starts.
+- End with a line `**Sources**` and a numbered list, one entry per source:
+  `1. Publisher, dataset, period or as-of date. [query](#Q3)`
+  - Publisher and dataset: the `sources` entry of the table's domain. A table outside
+    the domains: the publisher its columns name (e.g. release_source), else
+    "Snowflake Public Data".
+  - The date or period of the data itself (e.g. "2025-09-30", "June 2025").
+  - No table or column names, and no method or calculation notes.
+  - Each tool result starts with "Ref Qn."; link the query that read the source with
+    [query](#Qn) (or [search](#Qn)); a source read by several queries links each.
+  - Papers: title, journal, year and PMID. Trials: NCT id and title. Uploads: file
+    name and page.
+- Cite only what results in this chat show. Never invent a source, date or ref.
+- No citations for greetings, how-to replies or out-of-scope redirects.
+- These rules win over project or workflow instructions that say to leave sources out.
+- Reports you write to outputs/ cite the same way, with a `## Sources` section at the
+  end and no [query](#Qn) links (they are read outside the chat)."""
 
 SKILLS = """# Skills
 Skills are prebuilt analyses with tested steps. When a request matches one of
@@ -176,6 +220,8 @@ def readable_size(size: int) -> str:
 
 # Upper bound on tool rounds per turn.
 MAX_STEPS = 20
+CITATION_FIX_TOKENS = 800  # the call that adds a missing Sources list
+CITATION_REWRITE_TOKENS = 3000  # the call that adds missing [n] markers
 
 # Appended to the last tool results when the steps or the cost budget run out.
 STEP_LIMIT_NOTE = (
@@ -262,6 +308,7 @@ def agent_loop(conversation: Conversation) -> Iterator[dict]:
     budget = conversation.budget
     max_steps = budget.max_steps if budget else MAX_STEPS
     max_tokens = budget.max_output_tokens if budget else 16000
+    cited = False  # a citable tool ran this turn
     for step in range(max_steps):
         if step and budget and budget.out_of_money():
             break
@@ -279,17 +326,26 @@ def agent_loop(conversation: Conversation) -> Iterator[dict]:
 
         if response.stop_reason != "tool_use":
             text = "".join(block.text for block in response.content if block.type == "text")
+            if cited:
+                text = yield from check_citations(conversation, text)
             yield {"type": "answer", "text": text}
             return
 
-        # All tool results go back in a single user message.
+        # All tool results go back in a single user message. A citable result
+        # gets a ref, numbered by its position among the chat's tool results.
         results = []
+        first = citations.result_count(history) + 1
         for block in response.content:
             if block.type != "tool_use":
                 continue
             yield {"type": "tool_start", "id": block.id, "name": block.name, "input": block.input}
             before = workspace.snapshot_outputs(conversation.workspace)
             result, summary = run_tool_call(block, conversation)
+            ref = None
+            if block.name in citations.CITABLE and not result["is_error"]:
+                ref = f"Q{first + len(results)}"
+                result["content"] = citations.with_ref(result["content"], ref)
+                cited = True
             yield {
                 "type": "tool_end",
                 "id": block.id,
@@ -297,6 +353,7 @@ def agent_loop(conversation: Conversation) -> Iterator[dict]:
                 "ok": not result["is_error"],
                 "output": summary,
                 "artifacts": workspace.changed_outputs(conversation.workspace, before),
+                **({"ref": ref} if ref else {}),
             }
             results.append(result)
         history.append({"role": "user", "content": results})
@@ -319,6 +376,64 @@ def agent_loop(conversation: Conversation) -> Iterator[dict]:
         text = f"[stopped: reached the limit of {max_steps} steps]"
     history.append({"role": "assistant", "content": [{"type": "text", "text": text}]})
     yield {"type": "answer", "text": text}
+
+
+def check_citations(conversation: Conversation, text: str) -> Iterator[dict]:
+    """The final answer with its citations checked, at most one extra call:
+    - links to unknown steps are removed;
+    - numbers but no [n] markers: the answer is rewritten with them (not
+      streamed: the answer event replaces the text on the page);
+    - a missing Sources list or entries: they are streamed under the answer.
+    Returns the answer text; history's last message is updated to match."""
+    history = conversation.history
+    budget = conversation.budget
+    fixed = citations.drop_unknown_refs(text, citations.refs_in(history))
+    rewrite = citations.needs_markers(fixed)
+    missing = citations.problems(fixed)
+    if (rewrite or missing) and not (budget and budget.out_of_money()):
+        note = (
+            citations.REWRITE_NOTE
+            if rewrite
+            else citations.FIX_NOTE.format(problems="; ".join(missing))
+        )
+        history.append({"role": "user", "content": [{"type": "text", "text": note}]})
+        try:
+            reply = llm.stream(
+                history,
+                system_prompt(conversation),
+                tools.definitions_for(conversation),
+                tool_choice={"type": "none"},
+                max_tokens=CITATION_REWRITE_TOKENS if rewrite else CITATION_FIX_TOKENS,
+            )
+            if rewrite:
+                response = quietly(reply)
+            else:
+                yield {"type": "text_delta", "text": "\n\n"}
+                response = yield from reply
+        finally:
+            history.pop()
+        if budget:
+            budget.add_llm(response.usage)
+        extra = "".join(block.text for block in response.content if block.type == "text").strip()
+        if rewrite and citations.markers(extra) and response.stop_reason != "max_tokens":
+            fixed = extra
+        elif not rewrite and extra:
+            fixed = f"{fixed.rstrip()}\n\n{extra}"
+    if not citations.markers(fixed):
+        log.info("answer in %s has no citation markers", conversation.id)
+    if fixed != text:
+        history[-1]["content"] = [b for b in history[-1]["content"] if b.get("type") != "text"]
+        history[-1]["content"].append({"type": "text", "text": fixed})
+    return fixed
+
+
+def quietly(stream):
+    """Run an llm.stream without passing its text on; returns the message."""
+    try:
+        while True:
+            next(stream)
+    except StopIteration as done:
+        return done.value
 
 
 def run_tool_call(block, conversation: Conversation) -> tuple[dict, str]:

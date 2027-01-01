@@ -28,7 +28,8 @@ deliverables:
 inputs:
 - name: ticker
   label: Ticker
-  placeholder: TWLO
+  list: ticker
+  placeholder: Search tickers or companies
   required: true
 - name: lookback_months
   label: Lookback (months)
@@ -37,7 +38,9 @@ inputs:
   advanced: true
 - name: peers
   label: Peer tickers
-  placeholder: 'OKTA, ZM (optional)'
+  list: ticker
+  multiple: true
+  placeholder: 'Search tickers (optional, up to 5)'
 - name: top_n
   label: Top holders
   options: [10, 20, 50]

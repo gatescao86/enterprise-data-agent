@@ -25,11 +25,13 @@ deliverables:
 inputs:
 - name: lender
   label: Lender
-  placeholder: United Community Bank
+  list: lender
+  placeholder: Search mortgage lenders
   required: true
 - name: state
   label: State
-  placeholder: Georgia
+  list: state
+  placeholder: Search states
   required: true
 project_name: Mortgage footprint – {lender}
 prompt: Review the mortgage lending footprint of {lender} in {state}.
@@ -41,5 +43,5 @@ Mortgage lending footprint workflow. Follow these steps:
 3. The lender's share of originations in each county, and its top 10 counties by originations.
 4. If the lender is also an FDIC bank, compare: counties where it lends but has no branch, and counties where it has branches but lends little.
 5. Save a county choropleth of the lender's originations in {state} (us-counties map, filtered to the state).
-6. Write outputs/{lender} mortgage lending footprint.md with run_python: totals and the statewide denial rate vs the market, the top-10 county table, the branch vs lending comparison if there was one, the method and the data sources. To fix it, rewrite the file the same way, not with edit_document.
+6. Write outputs/{lender} mortgage lending footprint.md with run_python: totals and the statewide denial rate vs the market, the top-10 county table, the branch vs lending comparison if there was one, the method, with [n] citations and a ## Sources section at the end. To fix it, rewrite the file the same way, not with edit_document.
 7. Answer as the workflow rules say: 3-5 one-sentence key findings.

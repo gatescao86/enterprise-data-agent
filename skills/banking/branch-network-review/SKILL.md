@@ -25,11 +25,13 @@ deliverables:
 inputs:
 - name: bank
   label: Bank
-  placeholder: United Community Bank
+  list: bank
+  placeholder: Search banks
   required: true
 - name: state
   label: State
-  placeholder: 'Georgia (optional: all states if blank)'
+  list: state
+  placeholder: 'Search states (optional: all states if blank)'
 project_name: Branch review – {bank}
 prompt: 'Review the branch network of {bank}. State: {state}.'
 ---
@@ -40,5 +42,5 @@ Branch network review workflow. Follow these steps:
 3. Latest year (deposits are as of June 30): number of branches, total branch deposits, and the top 10 counties by the bank's deposits, with the bank's share of all branch deposits in each county and its rank there.
 4. Five-year change: branches and deposits now vs five years earlier, and the counties it entered or left.
 5. Save a county choropleth of the bank's deposits in scope (us-counties map), and a line chart of its total branch deposits by year since five years ago.
-6. Write outputs/{bank} branch network review.md with run_python: a one-line summary, a table of the top counties (deposits, share, rank), the five-year change, 2-3 observations (concentration, growth, markets where its share is small), the method and the data sources. To fix it, rewrite the file the same way, not with edit_document.
+6. Write outputs/{bank} branch network review.md with run_python: a one-line summary, a table of the top counties (deposits, share, rank), the five-year change, 2-3 observations (concentration, growth, markets where its share is small), the method, with [n] citations and a ## Sources section at the end. To fix it, rewrite the file the same way, not with edit_document.
 7. Answer as the workflow rules say: 3-5 one-sentence key findings.

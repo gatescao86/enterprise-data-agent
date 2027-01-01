@@ -24,7 +24,8 @@ deliverables:
 inputs:
 - name: state
   label: State
-  placeholder: Georgia
+  list: state
+  placeholder: Search states
   required: true
 project_name: Expansion screener – {state}
 prompt: Screen counties in {state} for branch expansion opportunities.
@@ -35,5 +36,5 @@ Expansion market screener workflow. Follow these steps:
 2. Compute population growth (%), income growth (%), residents per branch, and deposits per resident.
 3. Rank counties with population above 25,000 by a simple score: the average of their percentile ranks on population growth, income growth and residents per branch. Explain the score in one sentence.
 4. Save a county choropleth of the score for {state} (us-counties map, filtered to the state).
-5. Write outputs/{state} expansion market screen.md with run_python: the top 10 counties in a table (population, growth, income, residents per branch, score), the score explained, 2-3 observations, the main caveat and the data sources. To fix it, rewrite the file the same way, not with edit_document.
+5. Write outputs/{state} expansion market screen.md with run_python: the top 10 counties in a table (population, growth, income, residents per branch, score), the score explained, 2-3 observations, the main caveat, with [n] citations and a ## Sources section at the end. To fix it, rewrite the file the same way, not with edit_document.
 6. Answer as the workflow rules say: 3-5 one-sentence key findings.

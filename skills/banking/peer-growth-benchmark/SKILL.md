@@ -25,11 +25,14 @@ deliverables:
 inputs:
 - name: bank
   label: Bank
-  placeholder: United Community Bank
+  list: bank
+  placeholder: Search banks
   required: true
 - name: peers
   label: Peers
-  placeholder: 'Synovus, Ameris (optional: chosen for you if blank)'
+  list: bank
+  multiple: true
+  placeholder: 'Search banks (optional: chosen for you if blank)'
 project_name: Peer benchmark – {bank}
 prompt: 'Benchmark the deposit growth of {bank} against its peers. Peers: {peers}.'
 ---
@@ -39,5 +42,5 @@ Peer growth benchmark workflow. Follow these steps:
 2. Peers: the banks given ({peers}). If "(not given)", choose the 5 banks whose total branch deposits in the latest year are closest to the bank's, among banks with at least 10 branches in the bank's largest state (real local competitors, not banks with a token presence there). List the peers you chose and why.
 3. For the bank and each peer: branch deposits and branch count in the latest year and five years earlier, 5-year growth (%), compound annual growth (%), and deposits per branch.
 4. Save a line chart of branch deposits by year (indexed to 100 five years ago) for the bank and its peers, and a bar chart of 5-year growth.
-5. Write outputs/{bank} peer growth benchmark.md with run_python: the peers and why, the comparison table, where the bank ranks among its peers, 2-3 observations, the method and the data sources. To fix it, rewrite the file the same way, not with edit_document.
+5. Write outputs/{bank} peer growth benchmark.md with run_python: the peers and why, the comparison table, where the bank ranks among its peers, 2-3 observations, the method, with [n] citations and a ## Sources section at the end. To fix it, rewrite the file the same way, not with edit_document.
 6. Answer as the workflow rules say: 3-5 one-sentence key findings.

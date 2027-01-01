@@ -30,7 +30,8 @@ deliverables:
 inputs:
 - name: bank
   label: Bank
-  placeholder: United Community Bank
+  list: bank
+  placeholder: Search banks
   required: true
 - name: balance_sheet
   label: Internal balance sheet

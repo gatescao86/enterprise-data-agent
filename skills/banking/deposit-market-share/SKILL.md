@@ -25,11 +25,14 @@ deliverables:
 inputs:
 - name: state
   label: State
-  placeholder: Georgia
+  list: state
+  placeholder: Search states
   required: true
 - name: county
   label: County
-  placeholder: 'Fulton County (optional: whole state if blank)'
+  list: county
+  depends_on: state
+  placeholder: 'Search counties (optional: whole state if blank)'
 project_name: Deposit market share – {state}
 prompt: 'Analyze deposit market share in {state}. County: {county}.'
 ---
@@ -40,5 +43,5 @@ Deposit market share workflow. Follow these steps:
 3. Concentration: HHI = sum of squared percentage shares over all groups in the market. Say what it means (below 1,000 unconcentrated, 1,000-1,800 moderate, above 1,800 highly concentrated).
 4. Five-year change: each top-10 group's share now vs five years earlier, in percentage points; total market deposits then and now.
 5. Save a horizontal bar chart of the top 10 shares, and a line chart of the top 5 groups' shares by year over the five years.
-6. Write outputs/{state} deposit market share.md with run_python: market size and HHI, the top-10 table, the biggest share gainers and losers, the method (HHI bands) and the data sources. To fix it, rewrite the file the same way, not with edit_document.
+6. Write outputs/{state} deposit market share.md with run_python: market size and HHI, the top-10 table, the biggest share gainers and losers, the method (HHI bands), with [n] citations and a ## Sources section at the end. To fix it, rewrite the file the same way, not with edit_document.
 7. Answer as the workflow rules say: 3-5 one-sentence key findings.

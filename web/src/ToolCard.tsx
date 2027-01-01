@@ -203,7 +203,7 @@ function count(n: number, word: string) {
 export default function ToolCard({ start, end, stopped }: { start: ToolStart; end?: ToolEnd; stopped: boolean }) {
   const code = codeOf(start)
   return (
-    <details className="group text-sm">
+    <details id={end?.ref ? `ref-${end.ref}` : undefined} className="group rounded-lg text-sm transition-colors">
       <summary className="inline-flex cursor-pointer list-none items-center gap-2 rounded-lg py-1 text-gray-500 select-none hover:text-gray-800">
         <StatusIcon end={end} stopped={stopped} />
         <span>{describe(start, end)}</span>

@@ -1336,15 +1336,18 @@ function Artifacts({
     setSaves((all) => ({ ...all, [path]: after }))
     if (after.state !== 'failed') onSavedToProject()
   }
+  // Save the rest, or, when all are saved, remove them all from the project.
   async function saveAll() {
-    for (const { path } of unsaved) if (saves[path]?.state !== 'saving') await save(path)
+    const targets = unsaved.length ? unsaved : documents
+    for (const { path } of targets) if (saves[path]?.state !== 'saving') await save(path)
   }
 
   const saveAllButton = inProject && documents.length > 1 && (
     <button
       type="button"
       onClick={saveAll}
-      disabled={unsaved.length === 0 || documents.some(({ path }) => saves[path]?.state === 'saving')}
+      disabled={documents.some(({ path }) => saves[path]?.state === 'saving')}
+      title={unsaved.length === 0 ? 'Saved to the project. Click to remove them.' : 'Save all to project'}
       className="flex items-center gap-1.5 rounded-full border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-60 disabled:hover:bg-transparent"
     >
       <BookmarkIcon className={`size-3.5 ${unsaved.length === 0 ? 'fill-current' : ''}`} />

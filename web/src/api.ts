@@ -4,7 +4,7 @@
 export type AgentEvent =
   | { type: 'text_delta'; text: string }
   | { type: 'tool_start'; id: string; name: string; input: Record<string, unknown> }
-  | { type: 'tool_end'; id: string; name: string; ok: boolean; output: string; artifacts: string[] }
+  | { type: 'tool_end'; id: string; name: string; ok: boolean; output: string; artifacts: string[]; ref?: string }
   | { type: 'answer'; text: string }
   | { type: 'error'; message: string }
   | { type: 'done' }
@@ -261,6 +261,27 @@ export type WorkflowInput = {
   options?: string[]
   default?: string
   advanced?: boolean
+  list?: string // a pick list (searchLookup)
+  multiple?: boolean // up to MAX_PICKS values, joined by PICK_SEPARATOR
+  depends_on?: string // the input whose value filters the list (a county's state)
+}
+
+export const PICK_SEPARATOR = ' | '
+export const MAX_PICKS = 5
+
+export type LookupItem = { value: string; label: string; detail: string }
+
+// Search a workflow input's pick list; `state` filters counties.
+export async function searchLookup(
+  list: string,
+  q: string,
+  state?: string,
+): Promise<{ built: string | null; items: LookupItem[] }> {
+  const params = new URLSearchParams({ q })
+  if (state) params.set('state', state)
+  const response = await fetch(`/api/lookups/${list}?${params}`)
+  if (!response.ok) throw new Error(await errorDetail(response))
+  return response.json()
 }
 
 export type Workflow = {

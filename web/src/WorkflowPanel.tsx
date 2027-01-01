@@ -8,6 +8,7 @@ import {
   listAllFiles,
   uploadName,
 } from './api'
+import Combobox from './Combobox'
 import { Dropdown } from './Controls'
 import { ClockIcon, CrossIcon, PencilIcon } from './Icons'
 import { RepeatCard } from './ScheduledPage'
@@ -66,7 +67,9 @@ export default function WorkflowPanel({
   const ready = workflow.inputs.every((input) => !input.required || values[input.name]?.trim())
 
   function set(name: string, value: string, file?: Picked) {
-    setValues((v) => ({ ...v, [name]: value }))
+    // Inputs that depend on this one (a county on its state) start over.
+    const dependents = workflow.inputs.filter((input) => input.depends_on === name).map((input) => input.name)
+    setValues((v) => ({ ...v, ...Object.fromEntries(dependents.map((d) => [d, ''])), [name]: value }))
     setPicked((all) => {
       const rest = Object.fromEntries(Object.entries(all).filter(([key]) => key !== name))
       return file ? { ...rest, [name]: file } : rest
@@ -86,9 +89,19 @@ export default function WorkflowPanel({
     }
   }
 
-  const field = (input: WorkflowInput, i: number) => (
-    <Field key={input.name} input={input} value={values[input.name] ?? ''} autoFocus={i === 0} onChange={set} />
-  )
+  const field = (input: WorkflowInput, i: number) => {
+    const parent = workflow.inputs.find((other) => other.name === input.depends_on)
+    return (
+      <Field
+        key={input.name}
+        input={input}
+        value={values[input.name] ?? ''}
+        parent={parent && { label: parent.label, value: values[parent.name] ?? '' }}
+        autoFocus={i === 0}
+        onChange={set}
+      />
+    )
+  }
 
   return (
     <div className="flex-1 overflow-y-auto">
@@ -209,16 +222,19 @@ const control =
 function Field({
   input,
   value,
+  parent,
   autoFocus,
   onChange,
 }: {
   input: WorkflowInput
   value: string
+  parent?: { label: string; value: string } // the input this one depends on
   autoFocus: boolean
   onChange: (name: string, value: string, file?: Picked) => void
 }) {
+  const pickList = Boolean(input.list) || Boolean(input.options && input.multiple)
   // A div: a <label> would forward clicks to its first control.
-  const Wrapper = input.type === 'file' || input.options ? 'div' : 'label'
+  const Wrapper = input.type === 'file' || input.options || pickList ? 'div' : 'label'
   return (
     <Wrapper className="block">
       <span className="text-sm font-medium text-gray-700">
@@ -227,6 +243,19 @@ function Field({
       </span>
       {input.type === 'file' ? (
         <FileField input={input} value={value} onChange={onChange} />
+      ) : pickList ? (
+        <Combobox
+          list={input.list}
+          options={input.list ? undefined : input.options}
+          multiple={input.multiple}
+          value={value}
+          onChange={(picked) => onChange(input.name, picked)}
+          filter={parent?.value || undefined}
+          disabledHint={parent && !parent.value ? `Choose a ${parent.label.toLowerCase()} first` : undefined}
+          placeholder={input.placeholder ?? (input.multiple ? 'Choose any (optional)' : undefined)}
+          ariaLabel={input.label}
+          autoFocus={autoFocus}
+        />
       ) : input.options ? (
         <Dropdown
           ariaLabel={input.label}

@@ -13,6 +13,7 @@ import {
   type DocRef,
   type DocProposal,
 } from './api'
+import { CiteMarks } from './citeMarks'
 import { changes, merge } from './docDiff'
 import Markdown from './Markdown'
 import { CheckIcon, ChevronIcon, CrossIcon, DownloadIcon, MaximizeIcon, MinimizeIcon } from './Icons'
@@ -230,6 +231,7 @@ function DocEditor({
       StarterKit.configure({ link: { openOnClick: false, autolink: true } }),
       TableKit.configure({ table: { resizable: false } }),
       MarkdownExtension,
+      CiteMarks,
     ],
     content: initial,
     contentType: 'markdown',

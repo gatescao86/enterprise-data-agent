@@ -75,12 +75,15 @@ def test_stopping_while_text_streams_rolls_back(monkeypatch, conversation):
     assert conversation.history == []
 
 
+ANSWER = "6 x 7 = 42 [1]\n\n**Sources**\n1. Arithmetic. [query](#Q1)"
+
+
 def test_tool_call_events_and_history(monkeypatch, conversation):
     monkeypatch.setattr(tools, "run", lambda name, tool_input, conversation: 42)
     fake_claude(
         monkeypatch,
         reply("tool_use", tool_use("t1", "run_sql", {"sql": "SELECT 6 * 7"})),
-        reply("end_turn", text("6 x 7 = 42")),
+        reply("end_turn", text(ANSWER)),
     )
     events = ask(conversation, "What is 6 x 7?")
 
@@ -93,14 +96,15 @@ def test_tool_call_events_and_history(monkeypatch, conversation):
             "ok": True,
             "output": "42",
             "artifacts": [],
+            "ref": "Q1",
         },
-        {"type": "answer", "text": "6 x 7 = 42"},
+        {"type": "answer", "text": ANSWER},
     ]
     # user question, assistant tool call, user tool result, assistant answer
     history = conversation.history
     assert [m["role"] for m in history] == ["user", "assistant", "user", "assistant"]
     assert history[2]["content"] == [
-        {"type": "tool_result", "tool_use_id": "t1", "content": "42", "is_error": False}
+        {"type": "tool_result", "tool_use_id": "t1", "content": "Ref Q1.\n42", "is_error": False}
     ]
     # Replies are stored as plain dicts.
     assert history[1]["content"] == [

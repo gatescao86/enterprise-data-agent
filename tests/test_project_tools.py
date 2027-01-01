@@ -298,7 +298,9 @@ def test_a_pdf_goes_to_claude_as_a_block_and_to_the_screen_as_text(monkeypatch, 
             ToolUseBlock(type="tool_use", id="t1", name="read_document",
                          input={"path": "project/memo.pdf"})
         ]}),
-        type("R", (), {"stop_reason": "end_turn", "content": [TextBlock(type="text", text="ok")]}),
+        type("R", (), {"stop_reason": "end_turn", "content": [
+            TextBlock(type="text", text="ok [1]\n\n**Sources**\n1. memo.pdf, p. 1")
+        ]}),
     ]  # fmt: skip
     seen = []
 
@@ -313,7 +315,8 @@ def test_a_pdf_goes_to_claude_as_a_block_and_to_the_screen_as_text(monkeypatch, 
     tool_end = next(e for e in events if e["type"] == "tool_end")
     assert tool_end["output"] == "Opened project/memo.pdf: its 1 page."
     result = chat.history[2]["content"][0]
-    assert result["content"][0]["type"] == "document"
+    assert result["content"][0] == {"type": "text", "text": "Ref Q1."}
+    assert result["content"][1]["type"] == "document"
     assert json.loads(json.dumps(chat.history)) == chat.history  # still saveable
     assert "# Project: Deposits review" in seen[0][0]
     assert "save_to_project" in seen[0][1]

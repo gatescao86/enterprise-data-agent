@@ -764,7 +764,7 @@ def test_starting_a_workflow_checks_its_inputs(client):
     ]:
         assert client.post(url, json={}).status_code == 404
     url = "/api/industries/banking/workflows/branch-network-review/start"
-    response = client.post(url, json={"inputs": {"state": "GA"}})
+    response = client.post(url, json={"inputs": {"state": "Georgia"}})
     assert response.status_code == 422
     assert response.json()["detail"] == "Bank is required"
     assert client.get("/api/projects").json() == []  # nothing was created
@@ -774,14 +774,15 @@ def test_a_rerun_refills_the_projects_instructions(client):
     url = "/api/industries/banking/workflows/branch-network-review/start"
     first = client.post(url, json={"inputs": {"bank": "United Community Bank"}}).json()
     rerun = client.post(
-        url, json={"inputs": {"bank": "Synovus", "state": "GA"}, "project_id": first["project_id"]}
+        url,
+        json={"inputs": {"bank": "Synovus", "state": "Georgia"}, "project_id": first["project_id"]},
     )
 
     assert rerun.status_code == 200
     assert rerun.json()["project_id"] == first["project_id"]
     assert len(client.get("/api/projects").json()) == 1  # no new project
     project = client.get(f"/api/projects/{first['project_id']}").json()
-    assert "the state given (GA)" in project["instructions"]  # was "((not given))" at first
+    assert "the state given (Georgia)" in project["instructions"]  # was "((not given))" at first
     assert project["name"] == "Branch review – United Community Bank"  # kept
     assert client.post(url, json={"inputs": {"bank": "x"}, "project_id": "nope"}).status_code == 404
     other = "/api/industries/asset-wealth-management/workflows/fund-ownership-analysis/start"

@@ -19,6 +19,15 @@ synonyms: [government contracts, federal contracts, federal spending, procuremen
 #   officers and has placeholders and typos (999999999999, 1.5e14). Use its
 #   MEDIAN, or cap at 1e10 when summing; prefer USAspending for dollar totals.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "USAspending.gov, US Department of the Treasury"
+    url: https://www.usaspending.gov
+    entities: [award]
+  - name: "SAM.gov contract opportunities, US General Services Administration"
+    url: https://sam.gov
+    entities: [opportunity, opportunity_award]
+
 entities:
   - name: award
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USA_SPENDING_AWARD_INDEX

@@ -19,6 +19,11 @@ synonyms: [Form 5500, ERISA, employee benefits, retirement plans, 401(k), pensio
 #   of 5.6e14). Rank or use medians, or cap values, before summing across
 #   filings.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "US Department of Labor, EBSA Form 5500 filings"
+    url: https://www.dol.gov/agencies/ebsa
+
 entities:
   - name: filing
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_LABOR_FORM_5500_FILING_INDEX

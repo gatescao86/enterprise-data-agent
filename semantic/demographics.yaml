@@ -6,6 +6,19 @@ description: >
   (2012 to 2024), and USPS change-of-address requests (July 2019 to June 2023).
 synonyms: [population, census, ACS, American Community Survey, household income, median income, migration, people moving, inflow, outflow, change of address, demographics]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "US Census Bureau, American Community Survey"
+    url: https://www.census.gov/programs-surveys/acs
+    entities: [acs_attributes, acs_timeseries]
+  - name: "IRS Statistics of Income, migration data"
+    url: https://www.irs.gov/statistics/soi-tax-stats-migration-data
+    entities: [migration_attributes, migration_timeseries, migration_flow]
+  - name: "US Postal Service, change-of-address statistics"
+    entities: [usps_attributes, usps_timeseries]
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography]
+
 entities:
   - name: acs_attributes
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.AMERICAN_COMMUNITY_SURVEY_ATTRIBUTES

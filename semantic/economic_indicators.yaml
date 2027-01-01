@@ -14,6 +14,27 @@ synonyms: [macro, economy, unemployment, jobs, payrolls, inflation, CPI, PCE, GD
 # Filter the timeseries on variable codes; search the catalog's variable_name
 # with ILIKE to find a code not listed here.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "Federal and private releases compiled by Snowflake Public Data (release_source names the publisher: BLS, Federal Reserve, BEA, Freddie Mac, ...)"
+    entities: [indicator_attributes, indicator_timeseries, indicator_attributes_vintage, indicator_timeseries_vintage]
+  - name: "Board of Governors of the Federal Reserve System (measure names the release, e.g. Z.1, H.8)"
+    url: https://www.federalreserve.gov/data.htm
+    entities: [fed_attributes, fed_timeseries]
+  - name: "US Bureau of Labor Statistics (report names the survey)"
+    url: https://www.bls.gov
+    entities: [bls_employment_attributes, bls_employment_timeseries, bls_price_attributes, bls_price_timeseries]
+  - name: "US Census Bureau, Economic Census"
+    url: https://www.census.gov/programs-surveys/economic-census.html
+    entities: [economic_census_attributes, economic_census_timeseries]
+  - name: "State WARN Act notices"
+    entities: [warn_attributes, warn_notice]
+  - name: "US Department of Labor, Unemployment Insurance Weekly Claims"
+    url: https://oui.doleta.gov/unemploy/claims.asp
+    entities: [ui_claims_attributes, ui_claims]
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography]
+
 entities:
   # ---- general indicators: the first place to look ----
   - name: indicator_attributes

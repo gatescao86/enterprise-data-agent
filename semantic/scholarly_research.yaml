@@ -24,6 +24,11 @@ synonyms: [scholarly research, academic papers, scientific publications, journal
 # - summary_stats is a VARIANT with h_index, i10_index and
 #   2yr_mean_citedness.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "OpenAlex"
+    url: https://openalex.org
+
 entities:
   - name: work
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.OPENALEX_WORKS_INDEX

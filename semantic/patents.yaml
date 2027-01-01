@@ -20,6 +20,11 @@ synonyms: [patents, patent applications, patent grants, USPTO, inventors, assign
 #   assignees with ILIKE on a distinctive prefix and say counts are
 #   approximate.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "US Patent and Trademark Office"
+    url: https://www.uspto.gov
+
 entities:
   - name: patent
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.USPTO_PATENT_INDEX

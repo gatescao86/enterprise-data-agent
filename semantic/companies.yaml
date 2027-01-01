@@ -23,6 +23,19 @@ synonyms: [companies, company directory, company identifiers, ticker lookup, CIK
 #   transcript:paragraphs is an ARRAY of {speaker, text}, and
 #   transcript:speaker_mapping (when present) names the speakers.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "Snowflake Public Data company directory (linked from SEC EDGAR, GLEIF LEI, LSEG PermID and OpenFIGI identifiers)"
+    entities: [company, characteristic, corporate_family, company_domain, company_security]
+  - name: "OpenFIGI"
+    url: https://www.openfigi.com
+    entities: [openfigi_security]
+  - name: "LSEG PermID"
+    url: https://permid.org
+    entities: [permid_security]
+  - name: "Company earnings call and event transcripts (Snowflake Public Data)"
+    entities: [transcript]
+
 entities:
   - name: company
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.COMPANY_INDEX

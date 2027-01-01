@@ -4,6 +4,10 @@ description: >
   and daily foreign exchange rates for currency pairs (1940 to 2026-09).
 synonyms: [stock prices, share prices, equities, ETF prices, trading volume, exchange rates, FX, currency rates]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "Snowflake Public Data, daily US stock prices (Nasdaq volume) and FX rates"
+
 entities:
   - name: stock_price
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.STOCK_PRICE_TIMESERIES

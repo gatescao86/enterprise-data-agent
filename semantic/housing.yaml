@@ -7,6 +7,17 @@ description: >
   by state and Continuum of Care (2007 to 2025).
 synonyms: [housing, construction, construction spending, building permits, new housing units, housing supply, single family, multifamily, homelessness, homeless count, point-in-time count, shelters, HUD, Continuum of Care]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "US Census Bureau, construction spending and building permits"
+    url: https://www.census.gov/construction/
+    entities: [construction_attributes, construction_timeseries]
+  - name: "US Department of Housing and Urban Development, Point-in-Time and Housing Inventory Counts"
+    url: https://www.hudexchange.info
+    entities: [homeless_attributes, homeless_timeseries]
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography]
+
 entities:
   - name: construction_attributes
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_REAL_ESTATE_ATTRIBUTES

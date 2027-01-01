@@ -8,6 +8,23 @@ description: >
   forecasts and a small sample of airport METAR/TAF reports.
 synonyms: [weather, temperature, rainfall, precipitation, snowfall, snow, wind, heat, storms, weather alerts, warnings, tornado warning, flood warning, heat advisory, forecast, NOAA, NWS, weather stations, climate, water supply, runoff]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "NOAA National Centers for Environmental Information, daily station records (GHCN-Daily)"
+    url: https://www.ncei.noaa.gov
+    entities: [noaa_station, noaa_daily_attributes, noaa_daily]
+  - name: "National Weather Service (observations, forecasts, alerts, zones)"
+    url: https://www.weather.gov
+    entities: [nws_station, nws_attributes, nws_observation, nws_forecast, weather_alert, alert_relationship, nws_zone]
+  - name: "NOAA Northwest River Forecast Center"
+    url: https://www.nwrfc.noaa.gov
+    entities: [water_supply_station, water_supply_attributes, water_supply_forecast]
+  - name: "NOAA Aviation Weather Center (METAR and TAF)"
+    url: https://aviationweather.gov
+    entities: [airport_metar, airport_taf]
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography]
+
 entities:
   # ---- NOAA daily (GHCN-Daily) ----
   - name: noaa_station

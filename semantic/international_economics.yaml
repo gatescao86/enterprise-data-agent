@@ -20,6 +20,35 @@ synonyms: [world economy, global economy, countries, country comparison, GDP by 
 #   fractions (0.034 = 3.4%): World Bank, BIS, ILO, WTO
 #   percent numbers (3.4 = 3.4%): IMF, OECD, ECB
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "World Bank (world_bank_source names the database, e.g. World Development Indicators)"
+    url: https://data.worldbank.org
+    entities: [world_bank_attributes, world_bank_timeseries]
+  - name: "International Monetary Fund"
+    url: https://data.imf.org
+    entities: [imf_attributes, imf_timeseries]
+  - name: "OECD"
+    url: https://data.oecd.org
+    entities: [oecd_attributes, oecd_timeseries]
+  - name: "Bank for International Settlements"
+    url: https://data.bis.org
+    entities: [bis_attributes, bis_timeseries]
+  - name: "European Central Bank"
+    url: https://data.ecb.europa.eu
+    entities: [ecb_attributes, ecb_timeseries]
+  - name: "International Labour Organization (ILOSTAT)"
+    url: https://ilostat.ilo.org
+    entities: [ilo_attributes, ilo_timeseries]
+  - name: "UNIDO, INDSTAT industrial statistics"
+    url: https://stat.unido.org
+    entities: [unido_attributes, unido_timeseries]
+  - name: "World Trade Organization"
+    url: https://stats.wto.org
+    entities: [wto_attributes, wto_timeseries]
+  - name: "Snowflake Public Data geography index"
+    entities: [geography]
+
 entities:
   # ---- World Bank: the first place to look for a country comparison ----
   - name: world_bank_attributes

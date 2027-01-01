@@ -6,6 +6,20 @@ description: >
   and its house price index.
 synonyms: [mortgages, home loans, HMDA, mortgage applications, denial rates, mortgage rates, house prices, home price index, delinquency, foreclosure, appraisals]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "CFPB and FFIEC, Home Mortgage Disclosure Act (HMDA) data"
+    url: https://ffiec.cfpb.gov
+    entities: [mortgage_application]
+  - name: "Federal Housing Finance Agency (house prices, mortgage performance, appraisals)"
+    url: https://www.fhfa.gov/data
+    entities: [house_price_attributes, house_price_timeseries, mortgage_performance_attributes, mortgage_performance_timeseries, appraisal_attributes, appraisal_timeseries]
+  - name: "Freddie Mac (Primary Mortgage Market Survey, house price index)"
+    url: https://www.freddiemac.com/pmms
+    entities: [freddie_mac_housing_attributes, freddie_mac_housing_timeseries]
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography]
+
 entities:
   - name: mortgage_application
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.HOME_MORTGAGE_DISCLOSURE_ATTRIBUTES

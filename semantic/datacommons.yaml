@@ -28,6 +28,14 @@ synonyms: [Data Commons, local health, county health, CDC PLACES, diabetes rate,
 #   some variable_names show only the DEA code ('Drug/dea/9801'), so search
 #   variable, not just variable_name.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "Google Data Commons (source_domain names the original publisher)"
+    url: https://datacommons.org
+    entities: [statistic, statistic_variable]
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography]
+
 entities:
   - name: statistic
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.DATACOMMONS_TIMESERIES

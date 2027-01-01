@@ -8,6 +8,14 @@ description: >
   use the international_economics domain (WTO).
 synonyms: [export assistance, export help, trade events, trade shows, trade missions, foreign buyer delegation, trade leads, foreign tenders, Commercial Service, US Export Assistance Center, ITA, International Trade Administration, SelectUSA, export screening]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "US International Trade Administration"
+    url: https://www.trade.gov
+    entities: [export_assistance_center, trade_event, trade_lead, business_service_provider, screened_entity]
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography]
+
 entities:
   - name: export_assistance_center
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.INTERNATIONAL_TRADE_ADMINISTRATION_EXPORT_ASSISTANCE_CENTERS_INDEX

@@ -14,6 +14,17 @@ synonyms: [Canada, Canadian, Statistics Canada, StatCan, Bank of Canada, provinc
 # timeseries (geo_id, variable, date, value). Filter on the variable codes
 # listed below, or search variable_name with ILIKE.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "Statistics Canada and Bank of Canada (report names the source table)"
+    url: https://www.statcan.gc.ca
+    entities: [canada_attributes, canada_timeseries]
+  - name: "UK Office for National Statistics and other UK government sources (the source column names each)"
+    url: https://www.ons.gov.uk
+    entities: [uk_attributes, uk_timeseries]
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography]
+
 entities:
   # ---- Canada ----
   - name: canada_attributes

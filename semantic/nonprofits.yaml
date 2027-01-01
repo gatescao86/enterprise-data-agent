@@ -33,6 +33,11 @@ synonyms: [nonprofits, non-profits, charities, foundations, private foundations,
 #   value per EIN and year, filter IS_AMENDED_RETURN = FALSE in the index or
 #   keep the latest return_timestamp.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "IRS Form 990 e-file data"
+    url: https://www.irs.gov/charities-non-profits/form-990-series-downloads
+
 entities:
   - name: filing
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.IRS_FORM990_INDEX

@@ -40,6 +40,11 @@ synonyms: [financial statements, income statement, balance sheet, cash flow, net
 #   own 10-Ks (Brighthouse Life Insurance next to its parent), and some
 #   facts carry scaling errors (Brighthouse shows $53.1B net income for 2025).
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "US Securities and Exchange Commission, EDGAR XBRL financial statements and filings"
+    url: https://www.sec.gov/edgar
+
 entities:
   - name: financial_fact
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.SEC_CORPORATE_REPORT_ATTRIBUTES

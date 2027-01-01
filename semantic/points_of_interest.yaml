@@ -16,6 +16,10 @@ synonyms: [points of interest, POI, businesses, local businesses, places, stores
 #   include junk names. Filter source_confidence = 1 (or > 0) for clean
 #   counts.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "Snowflake Public Data, US points of interest and geocoded addresses"
+
 entities:
   - name: poi
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.POINT_OF_INTEREST_INDEX

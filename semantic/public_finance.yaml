@@ -8,6 +8,17 @@ description: >
   taxes, credits) by state and ZIP code and income bracket, tax years 2011 to 2023.
 synonyms: [Treasury, yield curve, treasury yields, national debt, federal debt, debt held by the public, interest on debt, tax collections, savings bonds, IRS, tax returns, adjusted gross income, AGI, income by ZIP code, income brackets, earned income credit]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "US Department of the Treasury (yield curve, debt, interest rates)"
+    url: https://fiscaldata.treasury.gov
+    entities: [treasury_attributes, treasury_timeseries]
+  - name: "IRS Statistics of Income, individual income tax statistics"
+    url: https://www.irs.gov/statistics
+    entities: [irs_income_attributes, irs_income_timeseries]
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography]
+
 entities:
   # ---- US Treasury ----
   - name: treasury_attributes

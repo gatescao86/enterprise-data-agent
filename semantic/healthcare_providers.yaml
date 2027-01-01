@@ -17,6 +17,11 @@ synonyms: [healthcare providers, NPI, NPPES, doctors, physicians, nurses, nurse 
 # - Location: join NPPES_PROVIDER_ADDRESSES with address_type =
 #   'Primary Practice' to get one address per provider.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "CMS, National Plan and Provider Enumeration System (NPPES)"
+    url: https://npiregistry.cms.hhs.gov
+
 entities:
   - name: npi
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.NPPES_NPI_INDEX

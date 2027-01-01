@@ -9,6 +9,32 @@ description: >
   oil balances.
 synonyms: [EIA, electricity prices, power generation, electricity generation, gasoline prices, oil, crude oil, natural gas, coal, power plants, emissions, CO2, greenhouse gases, CO2 per capita, carbon intensity, Our World in Data, OWID, nuclear, reactors, grid demand, commodities]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "US Energy Information Administration"
+    url: https://www.eia.gov
+    entities: [eia_attributes, eia_timeseries]
+  - name: "US EPA, Clean Air Markets Program Data"
+    url: https://campd.epa.gov
+    entities: [epa_cam_plant_unit, epa_cam_attributes, epa_cam_timeseries]
+  - name: "Climate Watch, World Resources Institute"
+    url: https://www.climatewatchdata.org
+    entities: [climate_watch_attributes, climate_watch_timeseries]
+  - name: "European Commission, EDGAR emissions database"
+    url: https://edgar.jrc.ec.europa.eu
+    entities: [edgar_attributes, edgar_timeseries]
+  - name: "Our World in Data"
+    url: https://ourworldindata.org
+    entities: [owid_attributes, owid_timeseries]
+  - name: "US Nuclear Regulatory Commission"
+    url: https://www.nrc.gov
+    entities: [nrc_reactor, nrc_reactor_attributes, nrc_reactor_timeseries, nrc_event_notification]
+  - name: "US Department of Agriculture (PSD and commodity statistics)"
+    url: https://www.usda.gov
+    entities: [usda_commodities_attributes, usda_commodities_timeseries]
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography]
+
 entities:
   # ---- EIA ----
   - name: eia_attributes

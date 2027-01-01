@@ -6,6 +6,14 @@ description: >
   Program (NFIP) claims (1978 on) and policies (2009 on).
 synonyms: [disasters, FEMA, disaster declarations, hurricanes, floods, wildfires, flood insurance, NFIP, flood claims, flood zones, disaster aid]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "FEMA, OpenFEMA (disaster declarations, mission assignments, NFIP claims and policies)"
+    url: https://www.fema.gov/about/openfema
+    entities: [disaster_declaration, disaster_area, mission_assignment, fema_region, flood_claim, flood_policy]
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography]
+
 entities:
   - name: disaster_declaration
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FEMA_DISASTER_DECLARATION_INDEX

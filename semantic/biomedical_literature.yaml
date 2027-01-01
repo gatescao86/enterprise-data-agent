@@ -38,6 +38,11 @@ synonyms: [PubMed, PMC, research papers, literature, publications, studies, evid
 #   characters.
 # - Leave out retracted papers with NOT is_retracted.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "PubMed Central Open Access Subset, US National Library of Medicine"
+    url: https://pmc.ncbi.nlm.nih.gov
+
 entities:
   - name: article_chunk
     table: PUBMED_BIOMEDICAL_RESEARCH_CORPUS.OA_COMM.PUBMED_OA_CKE_VW

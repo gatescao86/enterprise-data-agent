@@ -16,6 +16,11 @@ synonyms: [SEC filings, EDGAR, CIK, company revenue, 10-K, 10-Q, 13F, institutio
 # _ATTRIBUTES (same filings as SEC_13F_*) and SEC_NPORT_PARTC_INVESTMENTS_INDEX
 # (same rows as SEC_NPORT_INVESTMENTS_INDEX).
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "US Securities and Exchange Commission, EDGAR filings (Forms 13F, ADV, N-PORT, 3/4/5, 144, 10-K/10-Q)"
+    url: https://www.sec.gov/edgar
+
 entities:
   # ---- filers and filings ----
   - name: sec_filer

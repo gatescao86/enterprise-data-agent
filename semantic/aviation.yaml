@@ -18,6 +18,11 @@ synonyms: [aviation, airlines, air travel, flights, airports, passengers, enplan
 # - Passengers count each non-stop segment, so a connecting traveler counts
 #   once per flight leg.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "US Department of Transportation, Bureau of Transportation Statistics: T-100 Segment data"
+    url: https://www.transtats.bts.gov
+
 entities:
   - name: segment
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.US_DEPARTMENT_OF_TRANSPORTATION_TIMESERIES

@@ -21,6 +21,11 @@ synonyms: [github, open source, repositories, repos, stars, github stars, forks,
 # - GITHUB_EVENTS is enormous (several million events a day). ALWAYS filter
 #   created_at_timestamp to a short range and, when possible, repo_id.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "GH Archive (public GitHub event stream)"
+    url: https://www.gharchive.org
+
 entities:
   - name: repo
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GITHUB_REPOS

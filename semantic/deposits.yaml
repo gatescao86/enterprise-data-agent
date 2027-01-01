@@ -4,6 +4,11 @@ description: >
   reports once a year, as of June 30 (1994 to 2026). The data is branch-level only.
 synonyms: [bank deposits, branch deposits, deposit market share, bank size, bank branches]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "FDIC, Summary of Deposits"
+    url: https://www.fdic.gov/analysis/bank-data-statistics/summary-deposits
+
 entities:
   - name: branch
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FDIC_BRANCH_LOCATIONS_INDEX

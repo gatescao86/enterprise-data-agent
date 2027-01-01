@@ -6,6 +6,16 @@ description: >
   counts by ZIP code and offense category (2010 to 2026-09).
 synonyms: [crime, crime rate, violent crime, property crime, homicide, murder, robbery, burglary, theft, assault, FBI, UCR, police incidents, Chicago crime, NYPD, public safety]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "FBI Uniform Crime Reporting Program (Crime Data Explorer)"
+    url: https://cde.ucr.cjis.gov
+    entities: [fbi_attributes, fbi_timeseries]
+  - name: "City police open data: Chicago, New York, Los Angeles, Houston, San Francisco, Seattle"
+    entities: [city_incident, city_crime_attributes, city_crime_daily]
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography]
+
 entities:
   - name: fbi_attributes
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FBI_CRIME_ATTRIBUTES

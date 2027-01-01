@@ -6,6 +6,13 @@ description: >
   boundaries, and 180M geocoded US street addresses.
 synonyms: [places, geo_id, locations, counties, metro areas, CBSA, MSA, ZIP codes, census tracts, address lookup]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography, geography_hierarchy, geography_relationship, geography_overlap, geography_characteristic]
+  - name: "Snowflake Public Data, geocoded US addresses"
+    entities: [address]
+
 entities:
   - name: geography
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.GEOGRAPHY_INDEX

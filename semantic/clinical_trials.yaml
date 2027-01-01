@@ -18,6 +18,11 @@ synonyms: [clinical trials, trials, studies, ClinicalTrials.gov, NCT, drug devel
 #   domain. One SQL query can't mix them with census, FEMA or other public
 #   tables: query each, save_as, and combine in run_python.
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "ClinicalTrials.gov, US National Library of Medicine"
+    url: https://clinicaltrials.gov
+
 entities:
   - name: study
     table: CLINICAL_TRIALS_RESEARCH_DATABASE.SHARE.STUDIES

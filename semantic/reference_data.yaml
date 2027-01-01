@@ -8,6 +8,13 @@ description: >
   ranges.
 synonyms: [calendar, holidays, public holidays, bank holidays, market holidays, trading days, business days, retail calendar, 4-5-4, fiscal weeks, NAICS, industry codes, industry classification, IMEI, TAC, phone models, data catalog, data dictionary, what data is available, variable catalog, data sources]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "Snowflake Public Data reference tables (calendars, holidays, NAICS codes, IMEI TAC)"
+    entities: [calendar, holiday, naics, device]
+  - name: "Snowflake Public Data catalog and data dictionary"
+    entities: [table_catalog, column_dictionary, variable_catalog]
+
 entities:
   - name: calendar
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.CALENDAR_INDEX

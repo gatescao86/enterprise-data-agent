@@ -7,6 +7,20 @@ description: >
   consumer complaints against financial companies (2011 to 2026).
 synonyms: [banks, bank financials, call reports, bank performance, peer banks, bank holding companies, bank mergers, bank failures, bank branches, branch closures, branch openings, CFPB complaints, consumer complaints]
 
+# Publishers, for citations: every table is read through the Snowflake Public Data listing.
+sources:
+  - name: "FDIC and FFIEC, Call Reports and institution directory"
+    url: https://banks.data.fdic.gov
+    entities: [institution, institution_attributes, institution_timeseries]
+  - name: "Federal Reserve, National Information Center structure data"
+    url: https://www.ffiec.gov/npw
+    entities: [institution_hierarchy, institution_event, branch]
+  - name: "Consumer Financial Protection Bureau, Consumer Complaint Database"
+    url: https://www.consumerfinance.gov/data-research/consumer-complaints/
+    entities: [complaint]
+  - name: "Snowflake Public Data geography index (Census Bureau and other boundaries)"
+    entities: [geography]
+
 entities:
   - name: institution
     table: SNOWFLAKE_PUBLIC_DATA_FREE.PUBLIC_DATA_FREE.FINANCIAL_INSTITUTION_ENTITIES
